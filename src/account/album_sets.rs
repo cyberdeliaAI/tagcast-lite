@@ -10,7 +10,7 @@ use serde_json::Value;
 
 use super::{Track, additional_artists, clean, entry, number, truth};
 
-#[derive(Deserialize, Serialize)]
+#[derive(Clone, Deserialize, Serialize)]
 pub struct AlbumSet {
     pub name: String,
     pub artist: String,
@@ -20,7 +20,7 @@ pub struct AlbumSet {
     pub discs: Vec<AlbumDisc>,
 }
 
-#[derive(Deserialize, Serialize)]
+#[derive(Clone, Deserialize, Serialize)]
 pub struct AlbumDisc {
     pub number: u64,
     pub tracks: Vec<u64>,

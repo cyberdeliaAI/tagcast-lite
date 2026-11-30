@@ -800,13 +800,13 @@ pub struct Playlist {
     pub folder: bool,
 }
 
-#[derive(Default, Serialize, Deserialize)]
+#[derive(Clone, Default, Serialize, Deserialize)]
 pub struct AlbumMetadata {
     pub added: u64,
     pub rating: u8,
 }
 
-#[derive(Default, Serialize, Deserialize)]
+#[derive(Clone, Default, Serialize, Deserialize)]
 pub struct Library {
     #[serde(default)]
     format: u32,
@@ -883,10 +883,80 @@ pub fn fold(text: &str) -> String {
 }
 
 fn clean(text: &str) -> String {
-    text.chars()
+    let text: String = text
+        .chars()
         .filter(|c| !c.is_control())
         .take(1024)
-        .collect()
+        .collect();
+    tidy(&text)
+}
+
+/// A name with single spaces between its words and none around them.
+fn tidy(text: &str) -> String {
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// Tidies a stored name only when it needs it.
+fn tidy_in_place(text: &mut String) {
+    let untidy = text.starts_with(char::is_whitespace)
+        || text.ends_with(char::is_whitespace)
+        || text
+            .chars()
+            .zip(text.chars().skip(1))
+            .any(|(a, b)| a.is_whitespace() && (b.is_whitespace() || a != ' '));
+    if untidy {
+        *text = tidy(text);
+    }
+}
+
+/// The order a name sorts in. Case and accents are folded, leading quotes and
+/// punctuation are skipped, numbers compare by value ("2" before "12") and,
+/// when asked, a leading "The" is ignored. A name of nothing but punctuation
+/// keeps it. The displayed name never changes.
+pub fn sort_key(text: &str, ignore_the: bool) -> String {
+    let folded = fold(text.trim());
+    let skip = |name: &str| {
+        name.trim_start_matches(|c: char| !c.is_alphanumeric())
+            .len()
+    };
+    let mut name = &folded[folded.len() - skip(&folded)..];
+    if name.is_empty() {
+        name = &folded;
+    }
+    if ignore_the && let Some(rest) = name.strip_prefix("the ") {
+        let rest = &rest[rest.len() - skip(rest)..];
+        if !rest.is_empty() {
+            name = rest;
+        }
+    }
+    let mut key = String::with_capacity(name.len() + 16);
+    let mut digits = String::new();
+    for c in name.chars() {
+        if c.is_ascii_digit() {
+            digits.push(c);
+        } else {
+            push_number(&mut key, &mut digits);
+            key.push(c);
+        }
+    }
+    push_number(&mut key, &mut digits);
+    key
+}
+
+/// Pads a run of digits to a fixed width, so numbers compare by value.
+fn push_number(key: &mut String, digits: &mut String) {
+    const WIDTH: usize = 20;
+    if digits.is_empty() {
+        return;
+    }
+    let value = digits.trim_start_matches('0');
+    if value.len() <= WIDTH {
+        key.extend(std::iter::repeat_n('0', WIDTH - value.len()));
+        key.push_str(value);
+    } else {
+        key.push_str(digits);
+    }
+    digits.clear();
 }
 
 fn scalar(value: &Value) -> String {
@@ -1028,8 +1098,25 @@ impl Library {
     }
 
     pub fn prepare(&mut self) {
+        // Libraries saved before names were tidied on arrival get the same treatment.
+        for name in self.artist_names.values_mut() {
+            tidy_in_place(name);
+        }
+        for playlist in &mut self.playlists {
+            tidy_in_place(&mut playlist.title);
+        }
+        self.playlists
+            .sort_by_cached_key(|p| sort_key(&p.title, false));
         for row in &mut self.tracks {
             let track = Arc::make_mut(row);
+            for name in [
+                &mut track.title,
+                &mut track.artist,
+                &mut track.album,
+                &mut track.album_artist,
+            ] {
+                tidy_in_place(name);
+            }
             track.search = fold(&format!(
                 "{} {} {} {}",
                 track.title, track.artist, track.album, track.album_artist
@@ -1191,7 +1278,9 @@ impl Library {
                     });
                 }
             }
-            result.playlists.sort_by_cached_key(|p| fold(&p.title));
+            result
+                .playlists
+                .sort_by_cached_key(|p| sort_key(&p.title, false));
         }
         if let Some(rows) = albums.as_object() {
             for (id, row) in rows {
@@ -1286,6 +1375,73 @@ fn artist_portraits(artists: &Value) -> std::collections::BTreeMap<String, u64> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sort_keys_skip_leading_punctuation_and_compare_numbers_by_value() {
+        let order = |names: &[&'static str], the: bool| {
+            let mut names = names.to_vec();
+            names.sort_by_cached_key(|name| sort_key(name, the));
+            names
+        };
+        assert_eq!(
+            order(
+                &[
+                    "\"Weird Al\" Yankovic",
+                    "ABBA",
+                    "!!!Going Places!!!",
+                    "Zappa"
+                ],
+                true
+            ),
+            [
+                "ABBA",
+                "!!!Going Places!!!",
+                "\"Weird Al\" Yankovic",
+                "Zappa"
+            ]
+        );
+        assert_eq!(
+            order(
+                &[
+                    "Vintage Jazz No. 112",
+                    "Vintage Jazz No. 12",
+                    "vintage jazz no. 2"
+                ],
+                true
+            ),
+            [
+                "vintage jazz no. 2",
+                "Vintage Jazz No. 12",
+                "Vintage Jazz No. 112"
+            ]
+        );
+        let bands = ["The Who", "Talking Heads", "The Beatles"];
+        assert_eq!(
+            order(&bands, true),
+            ["The Beatles", "Talking Heads", "The Who"]
+        );
+        assert_eq!(
+            order(&bands, false),
+            ["Talking Heads", "The Beatles", "The Who"]
+        );
+        assert_eq!(sort_key("!!!", true), "!!!");
+        assert_eq!(sort_key("Éclair", true), sort_key("eclair", true));
+        assert_eq!(sort_key("The", true), "the");
+    }
+
+    #[test]
+    fn names_keep_single_spaces() {
+        assert_eq!(
+            clean(" De Koninklijke 500 (2026)  NPO Radio 2 "),
+            "De Koninklijke 500 (2026) NPO Radio 2"
+        );
+        let mut spaced = "A\u{a0}B".to_owned();
+        tidy_in_place(&mut spaced);
+        assert_eq!(spaced, "A B");
+        let mut plain = "Plain name".to_owned();
+        tidy_in_place(&mut plain);
+        assert_eq!(plain, "Plain name");
+    }
 
     #[test]
     fn retired_session_cannot_publish_after_sign_out() {

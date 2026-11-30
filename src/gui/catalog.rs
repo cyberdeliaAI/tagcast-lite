@@ -6,7 +6,7 @@ use std::{
     sync::Arc,
 };
 
-use tagcast_player::account::{Library, Track, fold};
+use tagcast_player::account::{Library, Track, fold, sort_key};
 
 pub struct Album {
     pub id: u64,
@@ -280,6 +280,8 @@ pub struct Catalog {
     pub total_seconds: f64,
     album_orders: HashMap<(AlbumSort, bool), Arc<Vec<usize>>>,
     song_orders: HashMap<(SongSort, bool), Arc<Vec<usize>>>,
+    /// Names sort as if a leading "The" were not there.
+    pub ignore_the: bool,
 }
 
 pub const UNKNOWN_ARTIST: &str = "Unknown artist";
@@ -293,7 +295,12 @@ pub fn artist_label(name: &str) -> &str {
 }
 
 impl Catalog {
+    #[cfg(test)]
     pub fn new(library: Library) -> Self {
+        Self::with_ignore_the(library, true)
+    }
+
+    pub fn with_ignore_the(library: Library, ignore_the: bool) -> Self {
         let by_id: HashMap<_, _> = library
             .tracks
             .iter()
@@ -416,8 +423,8 @@ impl Catalog {
             {
                 album.artist = library.artist_name(id).to_owned();
             }
-            album.sort_artist = sort_key(&album.artist);
-            album.sort_name = sort_key(&album.name);
+            album.sort_artist = sort_key(&album.artist, ignore_the);
+            album.sort_name = sort_key(&album.name, ignore_the);
             album.search = fold(&format!("{} {} {}", album.name, album.artist, album.year));
         }
 
@@ -495,7 +502,7 @@ impl Catalog {
                 }
             }
         }
-        artists.sort_by_cached_key(|a| sort_key(&a.name));
+        artists.sort_by_cached_key(|a| sort_key(&a.name, ignore_the));
         let artist_index = artists
             .iter()
             .enumerate()
@@ -540,6 +547,7 @@ impl Catalog {
             total_seconds,
             album_orders: HashMap::new(),
             song_orders: HashMap::new(),
+            ignore_the,
         };
         catalog.index_album_genres();
         catalog
@@ -782,14 +790,19 @@ impl Catalog {
             return order.clone();
         }
         let tracks = &self.library.tracks;
+        let the = self.ignore_the;
         let mut order: Vec<usize> = (0..tracks.len()).collect();
         match sort {
-            // The library is already in artist, album, disc and track order.
-            SongSort::Artist => {}
-            SongSort::Title => order.sort_by_cached_key(|&i| sort_key(&tracks[i].title)),
+            // Starting from the library's own artist, album, disc and track
+            // order keeps the sort cheap when little moves.
+            SongSort::Artist => order.sort_by_cached_key(|&i| {
+                let t = &tracks[i];
+                (sort_key(&t.artist, the), sort_key(&t.album, the))
+            }),
+            SongSort::Title => order.sort_by_cached_key(|&i| sort_key(&tracks[i].title, the)),
             SongSort::Album => order.sort_by_cached_key(|&i| {
                 let t = &tracks[i];
-                (sort_key(&t.album), t.disc, t.number)
+                (sort_key(&t.album, the), t.disc, t.number)
             }),
             SongSort::Year => order.sort_by_key(|&i| tracks[i].year),
             SongSort::Time => {
@@ -890,15 +903,6 @@ pub struct SearchResults {
     pub tracks: Vec<usize>,
 }
 
-/// Case- and accent-insensitive order that ignores a leading "The".
-fn sort_key(text: &str) -> String {
-    let folded = fold(text.trim());
-    folded
-        .strip_prefix("the ")
-        .map(str::to_owned)
-        .unwrap_or(folded)
-}
-
 pub fn format_time(seconds: f64) -> String {
     let total = seconds.max(0.0).round() as u64;
     let (h, m, s) = (total / 3600, total / 60 % 60, total % 60);
@@ -909,12 +913,21 @@ pub fn format_time(seconds: f64) -> String {
     }
 }
 
+/// A total length: "43 min", "6 hr 52 min", "2 days 7 hr" or "837 days".
 pub fn format_length(seconds: f64) -> String {
     let minutes = (seconds / 60.0).round() as u64;
-    if minutes >= 60 {
-        format!("{} hr {} min", minutes / 60, minutes % 60)
-    } else {
+    let hours = minutes / 60;
+    if minutes < 60 {
         format!("{minutes} min")
+    } else if hours < 48 {
+        format!("{hours} hr {} min", minutes % 60)
+    } else {
+        let days = (minutes as f64 / 1440.0).round() as usize;
+        if days < 10 {
+            format!("{} days {} hr", hours / 24, hours % 24)
+        } else {
+            count(days, "day", "days")
+        }
     }
 }
 
@@ -941,6 +954,16 @@ fn group_digits(n: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn long_totals_read_in_hours_then_days() {
+        let hours = |h: f64| h * 3600.0;
+        assert_eq!(format_length(43.0 * 60.0), "43 min");
+        assert_eq!(format_length(hours(6.0) + 52.0 * 60.0), "6 hr 52 min");
+        assert_eq!(format_length(hours(55.0)), "2 days 7 hr");
+        assert_eq!(format_length(hours(20_086.4)), "837 days");
+        assert_eq!(format_length(hours(24.0 * 1_234.0)), "1,234 days");
+    }
     use serde_json::json;
 
     fn two_discs() -> serde_json::Value {

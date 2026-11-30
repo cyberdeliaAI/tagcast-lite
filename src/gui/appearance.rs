@@ -179,6 +179,7 @@ impl Section {
 pub struct SettingsState<'a> {
     pub updates: Option<&'a super::updates::Updates>,
     pub automatic_updates: bool,
+    pub ignore_the: bool,
     pub quality: Quality,
     pub premium: bool,
     pub gapless: bool,
@@ -322,13 +323,6 @@ impl SettingsWindow {
                 self.confirm_sign_out = false;
             }
         }
-        ui.painter().text(
-            ui.max_rect().left_bottom() + vec2(10.0, 0.0),
-            Align2::LEFT_BOTTOM,
-            concat!("Version ", env!("CARGO_PKG_VERSION")),
-            regular(Size::MICRO),
-            colors.faint,
-        );
     }
 
     /// Returns whether the appearance changed and whether the window was closed.
@@ -586,6 +580,17 @@ impl SettingsWindow {
                         actions.push(Action::Reload);
                     }
                 });
+            });
+            divider(ui);
+            let detail = (
+                "Sort “The Beatles” under B. Names are shown in full.",
+                colors.muted,
+            );
+            row(ui, "Ignore “The” when sorting", Some(detail), |ui| {
+                let mut ignore = state.ignore_the;
+                if theme::toggle(ui, &mut ignore, "Ignore “The” when sorting").changed() {
+                    actions.push(Action::SetIgnoreThe(ignore));
+                }
             });
         });
         closed
@@ -917,11 +922,17 @@ fn about(
             }
         });
         divider(ui);
-        let detail = (
-            "Set in Inter, under the SIL Open Font License.",
-            colors.muted,
-        );
-        row(ui, "MIT licence", Some(detail), |_| ());
+        let detail = ("MIT licence", colors.muted);
+        row(ui, "Licence", Some(detail), |ui| {
+            if theme::button(ui, "View licence", Tone::Plain).clicked() {
+                ui.ctx().open_url(egui::OpenUrl::new_tab(format!(
+                    "{REPOSITORY}/blob/main/LICENSE"
+                )));
+            }
+        });
+        divider(ui);
+        let detail = ("Inter, under the SIL Open Font License", colors.muted);
+        row(ui, "Font", Some(detail), |_| ());
     });
 }
 
@@ -1483,6 +1494,24 @@ fn preview(ui: &mut Ui, colors: Colors) {
 mod tests {
     use super::*;
 
+    #[test]
+    fn every_bundled_theme_keeps_secondary_text_readable() {
+        for palette in presets() {
+            for dark in [false, true] {
+                let colors = palette.colors(dark);
+                for (name, text) in [("secondary", colors.muted), ("subtle", colors.faint)] {
+                    let contrast = theme::contrast(text, colors.bg);
+                    assert!(
+                        contrast >= 4.5,
+                        "{} {} {name} text: {contrast:.2}",
+                        palette.name,
+                        if dark { "dark" } else { "light" }
+                    );
+                }
+            }
+        }
+    }
+
     /// The dialog in a window of its own, driven by pointer events.
     struct Dialog {
         ctx: egui::Context,
@@ -1507,6 +1536,7 @@ mod tests {
                 state: SettingsState {
                     updates: None,
                     automatic_updates: true,
+                    ignore_the: true,
                     quality: Quality::Original,
                     premium: true,
                     gapless: false,
@@ -1779,6 +1809,7 @@ mod tests {
         let mut state = SettingsState {
             updates: None,
             automatic_updates: true,
+            ignore_the: true,
             quality: Quality::Original,
             premium: false,
             gapless: false,
