@@ -34,7 +34,7 @@ use serde::{Deserialize, Serialize};
 use tagcast_player::{
     APP_NAME, CancellationToken, Failure, Result,
     account::{Account, Http, LibraryUpdate, Session, Track, data_dir, logout, write_private_once},
-    audio::{NextTrack, Output, Phase, Player},
+    audio::{self, NextTrack, Output, Phase, Player},
     transport::{MediaRequest, Quality},
 };
 
@@ -210,6 +210,8 @@ struct Settings {
     lyrics: bool,
     /// Moving bars in Now playing.
     visualiser: bool,
+    /// The chosen audio output by name; `None` follows the system default.
+    output_device: Option<String>,
 }
 
 impl Default for Settings {
@@ -233,6 +235,7 @@ impl Default for Settings {
             columns: views::ColumnPrefs::default(),
             lyrics: false,
             visualiser: false,
+            output_device: None,
         }
     }
 }
@@ -350,6 +353,8 @@ pub enum Action {
     ToggleNowPlaying,
     SetLyrics(bool),
     SetVisualiser(bool),
+    /// Plays through the named output, or the system default for `None`.
+    SetOutputDevice(Option<String>),
     /// Looks lyrics up again; `true` for the wider search.
     FindLyrics(bool),
     /// Closes Now playing and opens the Up next panel.
@@ -449,6 +454,10 @@ pub struct App {
     now: now::NowState,
     /// The audio output keeps samples for the visualiser.
     scope_on: bool,
+    /// Audio outputs to choose from in Settings.
+    devices: Vec<String>,
+    /// Settings was open last frame.
+    settings_shown: bool,
     listening: listening::Listening,
     listening_owner: String,
     listening_writer: listening::Writer,
@@ -493,14 +502,15 @@ impl App {
             .storage
             .and_then(|s| eframe::get_value(s, "settings"))
             .unwrap_or_default();
-        let (output, stream, audio_error) = match Output::device() {
-            Ok((output, stream)) => (output, Some(stream), None),
-            Err(error) => (
-                Output::new(48_000),
-                None,
-                Some(format!("No audio output is available ({error})")),
-            ),
-        };
+        let (output, stream, audio_error) =
+            match Output::device_named(settings.output_device.as_deref()) {
+                Ok((output, stream)) => (output, Some(stream), None),
+                Err(error) => (
+                    Output::new(48_000),
+                    None,
+                    Some(format!("No audio output is available ({error})")),
+                ),
+            };
         output.set_volume(settings.gain());
         let player = Player::new(output).expect("could not start the audio decoder thread");
         let ibroadcast_badge = artwork::decode(
@@ -539,6 +549,8 @@ impl App {
             now_open: false,
             now: now::NowState::new(),
             scope_on: false,
+            devices: Vec::new(),
+            settings_shown: false,
             listening: listening::Listening::default(),
             listening_owner: String::new(),
             listening_writer: listening::Writer::new(),
@@ -1172,6 +1184,10 @@ impl App {
                 }
             }
             Action::SetVisualiser(on) => self.settings.visualiser = on,
+            Action::SetOutputDevice(name) => {
+                self.settings.output_device = name;
+                self.recover_output();
+            }
             Action::FindLyrics(wide) => self.find_lyrics(wide),
             Action::OpenUpNext => {
                 self.now_open = false;
@@ -1236,7 +1252,8 @@ impl App {
 
     fn recover_output(&mut self) {
         let snapshot = self.player.output.snapshot();
-        match Output::device() {
+        self.devices = audio::output_devices();
+        match Output::device_named(self.settings.output_device.as_deref()) {
             Ok((output, stream)) => match Player::new(output) {
                 Ok(player) => {
                     self.player.stop();
@@ -1553,6 +1570,7 @@ impl eframe::App for App {
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
+
         let colors = theme::colors(&ctx);
         self.mini.update(&ctx);
         self.art.begin_frame();
@@ -1758,6 +1776,11 @@ impl App {
     }
 
     fn show_settings(&mut self, ctx: &egui::Context, actions: &mut Vec<Action>) {
+        // The list of outputs is read when Settings opens.
+        if self.settings_window.open && !self.settings_shown {
+            self.devices = audio::output_devices();
+        }
+        self.settings_shown = self.settings_window.open;
         let state = appearance::SettingsState {
             updates: Some(&self.updates),
             automatic_updates: self.settings.automatic_updates,
@@ -1782,6 +1805,8 @@ impl App {
             }),
             output: self.player.output.device_name.as_deref(),
             audio_error: self.audio_error.as_deref(),
+            devices: &self.devices,
+            chosen_output: self.settings.output_device.as_deref(),
         };
         self.settings_window
             .show(ctx, &mut self.appearance, state, actions);

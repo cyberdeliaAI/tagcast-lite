@@ -19,9 +19,14 @@ use super::{
 
 const MAX_CUSTOM: usize = 20;
 const REPOSITORY: &str = "https://github.com/cyberdeliaAI/tagcast-lite";
-/// The dialog keeps one size, so it does not move when the section changes.
+/// The dialog keeps its width and top edge; its height follows the section's
+/// content between these limits.
 const WIDTH: f32 = 680.0;
 const HEIGHT: f32 = 480.0;
+const MIN_HEIGHT: f32 = 360.0;
+const MAX_HEIGHT: f32 = 580.0;
+/// The space above and below the scrolling content: margin, title row and gaps.
+const CHROME: f32 = 14.0 + 32.0 + 10.0;
 const RAIL: f32 = 176.0;
 /// Room beside the content for the floating scroll bar.
 const GUTTER: f32 = 14.0;
@@ -193,6 +198,9 @@ pub struct SettingsState<'a> {
     pub library: Option<[usize; 3]>,
     pub output: Option<&'a str>,
     pub audio_error: Option<&'a str>,
+    /// Outputs to choose from, and the chosen one; `None` follows the system.
+    pub devices: &'a [String],
+    pub chosen_output: Option<&'a str>,
 }
 
 impl SettingsState<'_> {
@@ -213,6 +221,12 @@ pub struct SettingsWindow {
     confirm_delete: bool,
     confirm_sign_out: bool,
     release_notes: bool,
+    /// How tall each section's content was last time, to fit the dialog to it.
+    heights: std::collections::HashMap<&'static str, f32>,
+    /// Pasted JSON while importing a theme, and why it couldn't be read.
+    import: Option<(String, Option<&'static str>)>,
+    /// When the selected theme was last copied as JSON.
+    copied: Option<std::time::Instant>,
 }
 
 impl SettingsWindow {
@@ -249,7 +263,19 @@ impl SettingsWindow {
         let colors = theme::colors(ctx);
         let editing = self.draft.is_some();
         let screen = ctx.content_rect().size();
-        let size = vec2(WIDTH.min(screen.x - 32.0), HEIGHT.min(screen.y - 32.0));
+        let tallest = MAX_HEIGHT.min(screen.y - 32.0);
+        let key = if editing {
+            "theme editor"
+        } else {
+            self.section.label()
+        };
+        let wanted = self.heights.get(key).copied().unwrap_or(HEIGHT);
+        let size = vec2(
+            WIDTH.min(screen.x - 32.0),
+            wanted.clamp(MIN_HEIGHT.min(tallest), tallest),
+        );
+        // The top edge stays put when a section is taller or shorter.
+        let top = ((screen.y - tallest) / 2.0).max(16.0);
         let frame = egui::Frame::new()
             .fill(colors.bg)
             .stroke(Stroke::new(1.0, colors.line))
@@ -257,7 +283,9 @@ impl SettingsWindow {
             .shadow(ctx.global_style().visuals.popup_shadow);
         let mut changed = false;
         let mut closed = false;
-        let modal = egui::Modal::new(egui::Id::unique("settings"))
+        let id = egui::Id::unique("settings");
+        let modal = egui::Modal::new(id)
+            .area(egui::Modal::default_area(id).anchor(Align2::CENTER_TOP, vec2(0.0, top)))
             .frame(frame)
             .show(ctx, |ui| {
                 let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
@@ -291,7 +319,13 @@ impl SettingsWindow {
                         .max_rect(body)
                         .layout(Layout::top_down(Align::Min)),
                 );
-                (changed, closed) = self.body(&mut main, preferences, &state, actions);
+                let content;
+                (changed, closed, content) = self.body(&mut main, preferences, &state, actions);
+                let height = CHROME + content + if editing { FOOTER } else { 0.0 };
+                if (self.heights.get(key).copied().unwrap_or(0.0) - height).abs() > 1.0 {
+                    self.heights.insert(key, height);
+                    ui.ctx().request_repaint();
+                }
             });
         if changed {
             preferences.apply(ctx);
@@ -334,14 +368,15 @@ impl SettingsWindow {
         }
     }
 
-    /// Returns whether the appearance changed and whether the window was closed.
+    /// Returns whether the appearance changed, whether the window was closed,
+    /// and how tall the content is.
     fn body(
         &mut self,
         ui: &mut Ui,
         preferences: &mut Preferences,
         state: &SettingsState<'_>,
         actions: &mut Vec<Action>,
-    ) -> (bool, bool) {
+    ) -> (bool, bool, f32) {
         let colors = theme::colors(ui.ctx());
         let editing = self.draft.is_some();
         let (mut changed, mut closed, mut back) = (false, false, false);
@@ -375,7 +410,7 @@ impl SettingsWindow {
         });
         ui.add_space(10.0);
         let footer = if editing { FOOTER } else { 0.0 };
-        egui::ScrollArea::vertical()
+        let content = egui::ScrollArea::vertical()
             .id_salt(if editing {
                 "theme-editor"
             } else {
@@ -397,20 +432,27 @@ impl SettingsWindow {
                     }
                 }
                 ui.add_space(18.0);
-            });
+            })
+            .content_size
+            .y;
         if editing {
             changed |= self.editor_footer(ui, preferences, back);
         }
-        (changed, closed)
+        (changed, closed, content)
     }
 
     fn appearance(&mut self, ui: &mut Ui, preferences: &mut Preferences) -> bool {
         let colors = theme::colors(ui.ctx());
         let mut changed = false;
         let mut selection = None;
-        caption(ui, "THEME");
+        caption(ui, "MODE");
         card(ui, |ui| {
-            row(ui, "Mode", None, |ui| {
+            let detail = (
+                "Every theme has a light and a dark version. Mode picks the one Lite \
+                 shows; System follows your computer.",
+                colors.muted,
+            );
+            row(ui, "Mode", Some(detail), |ui| {
                 changed |= theme::segmented(
                     ui,
                     "mode",
@@ -422,40 +464,24 @@ impl SettingsWindow {
                     ],
                 );
             });
-            divider(ui);
-            row(ui, "Theme", None, |ui| {
-                egui::ComboBox::from_id_salt("theme-preset")
-                    .selected_text(&preferences.current().name)
-                    .width(200.0)
-                    .show_ui(ui, |ui| {
-                        for palette in presets() {
-                            let selected = palette.name == preferences.current().name;
-                            if ui.selectable_label(selected, &palette.name).clicked() {
-                                selection = Some(palette.name.clone());
-                            }
-                        }
-                        if !preferences.custom.is_empty() {
-                            ui.separator();
-                            ui.label(RichText::new("Custom themes").color(colors.muted));
-                            for palette in &preferences.custom {
-                                let selected = palette.name == preferences.selected;
-                                if ui.selectable_label(selected, &palette.name).clicked() {
-                                    selection = Some(palette.name.clone());
-                                }
-                            }
-                        }
-                    });
-            });
         });
+        let dark = ui.ctx().theme() == egui::Theme::Dark;
+        let current = preferences.current().name.clone();
+        caption(ui, "THEMES");
+        if let Some(name) = theme_tiles(ui, "built-in", presets(), &current, dark) {
+            selection = Some(name);
+        }
+        if !preferences.custom.is_empty() {
+            caption(ui, "YOUR THEMES");
+            if let Some(name) = theme_tiles(ui, "custom", &preferences.custom, &current, dark) {
+                selection = Some(name);
+            }
+        }
         if let Some(selection) = selection {
             preferences.selected = selection;
             self.confirm_delete = false;
             changed = true;
         }
-
-        ui.add_space(12.0);
-        let dark = ui.ctx().theme() == egui::Theme::Dark;
-        preview(ui, preferences.current().colors(dark));
         ui.add_space(12.0);
 
         let custom_index = preferences.custom_index();
@@ -498,7 +524,95 @@ impl SettingsWindow {
                         .clicked();
                 });
             });
+            divider(ui);
+            let copied = self
+                .copied
+                .is_some_and(|at| at.elapsed() < std::time::Duration::from_secs(3));
+            let detail = if copied {
+                (
+                    "Copied. Paste it into a file or a message to share it.",
+                    colors.muted,
+                )
+            } else {
+                (
+                    "Share a theme as JSON text, or add one someone shared.",
+                    colors.muted,
+                )
+            };
+            row(ui, "Import and export", Some(detail), |ui| {
+                ui.add_enabled_ui(preferences.custom.len() < MAX_CUSTOM, |ui| {
+                    if theme::button(ui, "Import…", Tone::Plain)
+                        .on_disabled_hover_text("Delete a custom theme to make room for another.")
+                        .clicked()
+                    {
+                        self.import = Some((String::new(), None));
+                    }
+                });
+                if theme::button(ui, "Copy as JSON", Tone::Plain)
+                    .on_hover_text("Copy the selected theme to the clipboard")
+                    .clicked()
+                    && let Ok(json) = serde_json::to_string_pretty(preferences.current())
+                {
+                    ui.ctx().copy_text(json);
+                    self.copied = Some(std::time::Instant::now());
+                }
+            });
+            if copied {
+                ui.ctx()
+                    .request_repaint_after(std::time::Duration::from_secs(1));
+            }
         });
+        if let Some((text, problem)) = &mut self.import {
+            ui.add_space(12.0);
+            let mut done = None;
+            card(ui, |ui| {
+                ui.add_space(10.0);
+                ui.label(
+                    RichText::new("Paste a theme’s JSON")
+                        .font(strong(Size::BODY))
+                        .color(colors.text),
+                );
+                ui.add_space(6.0);
+                ui.add(
+                    egui::TextEdit::multiline(text)
+                        .desired_rows(5)
+                        .desired_width(f32::INFINITY)
+                        .code_editor()
+                        .hint_text("{ \"name\": …, \"light\": { … }, \"dark\": { … } }"),
+                );
+                ui.add_space(8.0);
+                ui.horizontal(|ui| {
+                    if let Some(problem) = problem {
+                        ui.label(
+                            RichText::new(*problem)
+                                .font(regular(Size::SMALL))
+                                .color(colors.warn),
+                        );
+                    }
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if theme::button(ui, "Import", Tone::Primary).clicked() {
+                            done = Some(true);
+                        }
+                        if theme::button(ui, "Cancel", Tone::Plain).clicked() {
+                            done = Some(false);
+                        }
+                    });
+                });
+                ui.add_space(10.0);
+            });
+            match done {
+                Some(true) => match import_theme(text, preferences) {
+                    Ok(name) => {
+                        preferences.selected = name;
+                        self.import = None;
+                        changed = true;
+                    }
+                    Err(reason) => *problem = Some(reason),
+                },
+                Some(false) => self.import = None,
+                None => {}
+            }
+        }
         if create || edit {
             let mut palette = preferences.current().clone();
             if create {
@@ -839,12 +953,32 @@ fn playback(ui: &mut Ui, state: &SettingsState<'_>, actions: &mut Vec<Action>) {
         };
         row(ui, "Audio output", Some(detail), |ui| {
             let reconnect = theme::button(ui, "Reconnect", Tone::Plain).on_hover_text(
-                "Use the system’s current speakers, headphones or DAC. \
-                 Playback pauses at the current position.",
+                "Open the chosen output again, for example after plugging in \
+                 headphones or a DAC. Playback pauses at the current position.",
             );
             if reconnect.clicked() {
                 actions.push(Action::RecoverOutput);
             }
+            let shown = state.chosen_output.unwrap_or("System default");
+            egui::ComboBox::from_id_salt("audio-output")
+                .selected_text(shown)
+                .width(180.0)
+                .truncate()
+                .show_ui(ui, |ui| {
+                    if ui
+                        .selectable_label(state.chosen_output.is_none(), "System default")
+                        .on_hover_text("Follow the output chosen in the system’s sound settings")
+                        .clicked()
+                    {
+                        actions.push(Action::SetOutputDevice(None));
+                    }
+                    for name in state.devices {
+                        let chosen = state.chosen_output == Some(name.as_str());
+                        if ui.selectable_label(chosen, name).clicked() && !chosen {
+                            actions.push(Action::SetOutputDevice(Some(name.clone())));
+                        }
+                    }
+                });
         });
     });
 }
@@ -1273,8 +1407,10 @@ fn show_notes(ui: &mut Ui, notes: &[Note]) {
 // ---- theme editor ---------------------------------------------------------
 
 fn editor(ui: &mut Ui, draft: &mut Draft) {
+    let colors = theme::colors(ui.ctx());
     let width = ui.available_width();
     let left = (width * 0.42).floor();
+    // The name and version on the left, the preview beside them.
     ui.horizontal_top(|ui| {
         ui.spacing_mut().item_spacing.x = 16.0;
         ui.vertical(|ui| {
@@ -1285,11 +1421,15 @@ fn editor(ui: &mut Ui, draft: &mut Draft) {
                         egui::TextEdit::singleline(&mut draft.palette.name)
                             .char_limit(60)
                             .margin(Margin::symmetric(8, 5))
-                            .desired_width(170.0),
+                            .desired_width(150.0),
                     );
                 });
                 divider(ui);
-                row(ui, "Variant", None, |ui| {
+                let detail = (
+                    "A theme has both. Mode in Appearance picks which one shows.",
+                    colors.muted,
+                );
+                row(ui, "Editing", Some(detail), |ui| {
                     theme::segmented(
                         ui,
                         "variant",
@@ -1298,58 +1438,84 @@ fn editor(ui: &mut Ui, draft: &mut Draft) {
                     );
                 });
             });
-            ui.add_space(12.0);
-            preview(ui, draft.palette.colors(draft.dark));
         });
         ui.vertical(|ui| {
             ui.set_width(width - left - 16.0);
-            let mode = if draft.dark {
-                &mut draft.palette.dark
-            } else {
-                &mut draft.palette.light
-            };
+            preview(ui, draft.palette.colors(draft.dark));
+        });
+    });
+    ui.add_space(4.0);
+    let version = if draft.dark {
+        &mut draft.palette.dark
+    } else {
+        &mut draft.palette.light
+    };
+    let background = Color32::from_rgb(version.bg[0], version.bg[1], version.bg[2]);
+    let accent = Color32::from_rgb(version.accent[0], version.accent[1], version.accent[2]);
+    let half = (width - 16.0) / 2.0;
+    ui.horizontal_top(|ui| {
+        ui.spacing_mut().item_spacing.x = 16.0;
+        ui.vertical(|ui| {
+            ui.set_width(half);
+            caption(ui, "SURFACES");
             card(ui, |ui| {
-                ui.add_space(8.0);
-                let width = (ui.available_width() - 20.0) / 2.0;
-                for [left, right] in [
-                    [("Background", &mut mode.bg), ("Text", &mut mode.text)],
-                    [
-                        ("Sidebar", &mut mode.sidebar),
-                        ("Secondary text", &mut mode.muted),
-                    ],
-                    [
-                        ("Player bar", &mut mode.bar),
-                        ("Subtle text", &mut mode.faint),
-                    ],
-                    [("Cards", &mut mode.surface), ("Accent", &mut mode.accent)],
-                    [
-                        ("Selection", &mut mode.surface_hi),
-                        ("Accent hover", &mut mode.accent_hi),
-                    ],
-                    [
-                        ("Dividers", &mut mode.line),
-                        ("Link", &mut mode.accent_text),
-                    ],
-                    [
-                        ("Play control", &mut mode.play),
-                        ("Text on accent", &mut mode.on_accent),
-                    ],
+                ui.add_space(4.0);
+                for (label, color) in [
+                    ("Background", &mut version.bg),
+                    ("Sidebar", &mut version.sidebar),
+                    ("Player bar", &mut version.bar),
+                    ("Cards", &mut version.surface),
+                    ("Selection", &mut version.surface_hi),
+                    ("Dividers", &mut version.line),
                 ] {
-                    ui.horizontal(|ui| {
-                        ui.spacing_mut().item_spacing.x = 20.0;
-                        swatch(ui, width, left.0, left.1);
-                        swatch(ui, width, right.0, right.1);
-                    });
+                    swatch(ui, label, color, None, draft.dark);
                 }
-                ui.add_space(8.0);
+                ui.add_space(4.0);
+            });
+        });
+        ui.vertical(|ui| {
+            ui.set_width(half);
+            caption(ui, "TEXT & ACCENT");
+            card(ui, |ui| {
+                ui.add_space(4.0);
+                for (label, color, against) in [
+                    ("Text", &mut version.text, Some(background)),
+                    ("Secondary text", &mut version.muted, Some(background)),
+                    ("Subtle text", &mut version.faint, Some(background)),
+                    ("Link", &mut version.accent_text, Some(background)),
+                    ("Accent", &mut version.accent, None),
+                    ("Accent hover", &mut version.accent_hi, None),
+                    ("Text on accent", &mut version.on_accent, Some(accent)),
+                    ("Play control", &mut version.play, None),
+                ] {
+                    swatch(ui, label, color, against, draft.dark);
+                }
+                ui.add_space(4.0);
             });
         });
     });
 }
 
-fn swatch(ui: &mut Ui, width: f32, label: &str, color: &mut [u8; 3]) {
+/// "#a5b0ff" for a colour.
+fn hex(color: [u8; 3]) -> String {
+    format!("#{:02x}{:02x}{:02x}", color[0], color[1], color[2])
+}
+
+/// Reads "#a5b0ff" or "a5b0ff".
+fn parse_hex(text: &str) -> Option<[u8; 3]> {
+    let digits = text.trim().trim_start_matches('#');
+    if digits.len() != 6 || !digits.is_ascii() {
+        return None;
+    }
+    let channel = |at: usize| u8::from_str_radix(&digits[at..at + 2], 16).ok();
+    Some([channel(0)?, channel(2)?, channel(4)?])
+}
+
+/// One colour: its name, a contrast warning when it is text that reads
+/// poorly on `against`, its hex value to type, and a colour picker.
+fn swatch(ui: &mut Ui, label: &str, color: &mut [u8; 3], against: Option<Color32>, dark: bool) {
     let colors = theme::colors(ui.ctx());
-    let (rect, _) = ui.allocate_exact_size(vec2(width, 32.0), Sense::hover());
+    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 32.0), Sense::hover());
     ui.painter().text(
         rect.left_center(),
         Align2::LEFT_CENTER,
@@ -1359,18 +1525,214 @@ fn swatch(ui: &mut Ui, width: f32, label: &str, color: &mut [u8; 3]) {
     );
     let mut side = ui.new_child(
         UiBuilder::new()
-            .id_salt(label)
+            .id_salt((label, dark))
             .max_rect(rect)
             .layout(Layout::right_to_left(Align::Center)),
     );
+    side.spacing_mut().item_spacing.x = 6.0;
     let button = side.color_edit_button_srgb(color);
     button.widget_info(|| egui::WidgetInfo::labeled(egui::Role::ColorWell, true, label));
-    ui.painter().rect_stroke(
+    side.painter().rect_stroke(
         button.rect,
         4,
         Stroke::new(1.0, colors.line),
         StrokeKind::Inside,
     );
+    // Typing keeps its own text until it is a whole colour; otherwise the
+    // field shows the colour as it is.
+    let id = side.make_persistent_id("hex");
+    let mut text = side
+        .data(|data| data.get_temp::<String>(id))
+        .unwrap_or_else(|| hex(*color));
+    let edit = side.add(
+        egui::TextEdit::singleline(&mut text)
+            .id(id.with("field"))
+            .char_limit(7)
+            .desired_width(62.0)
+            .font(egui::FontId::monospace(Size::SMALL))
+            .margin(Margin::symmetric(4, 3)),
+    );
+    let edit = edit.on_hover_text(format!("{label} as a hex value, like #a5b0ff"));
+    if edit.has_focus() {
+        if let Some(parsed) = parse_hex(&text) {
+            *color = parsed;
+        }
+        side.data_mut(|data| data.insert_temp(id, text));
+    } else {
+        side.data_mut(|data| data.remove::<String>(id));
+    }
+    if let Some(against) = against {
+        let ink = Color32::from_rgb(color[0], color[1], color[2]);
+        let ratio = theme::contrast(ink, against);
+        if ratio < 4.5 {
+            side.label(
+                RichText::new(format!("Low {ratio:.1}:1"))
+                    .font(strong(Size::SMALL))
+                    .color(colors.warn),
+            )
+            .on_hover_text(format!(
+                "{label} has {ratio:.1}:1 contrast with its background. \
+                 4.5:1 or more keeps it easy to read."
+            ));
+        }
+    }
+}
+
+/// Adds a theme from pasted JSON, under a name no other theme has. Returns that name.
+fn import_theme(text: &str, preferences: &mut Preferences) -> Result<String, &'static str> {
+    if text.len() > 20_000 {
+        return Err("That is too long to be a theme.");
+    }
+    let mut palette: Palette =
+        serde_json::from_str(text.trim()).map_err(|_| "That isn’t a theme in JSON.")?;
+    if !readable(&palette) {
+        return Err("Its text doesn’t have enough contrast to read.");
+    }
+    if preferences.custom.len() >= MAX_CUSTOM {
+        return Err("Delete a custom theme to make room for another.");
+    }
+    let base: String = palette.name.trim().chars().take(50).collect();
+    let base = if base.is_empty() {
+        "Imported theme".to_owned()
+    } else {
+        base
+    };
+    let taken = |name: &str| {
+        presets()
+            .iter()
+            .chain(&preferences.custom)
+            .any(|other| other.name.eq_ignore_ascii_case(name))
+    };
+    let mut name = base.clone();
+    let mut number = 2;
+    while taken(&name) {
+        name = format!("{base} {number}");
+        number += 1;
+    }
+    palette.name = name.clone();
+    preferences.custom.push(palette);
+    Ok(name)
+}
+
+/// A grid of small previews, one per theme, in the version the current mode shows.
+/// Returns the name of the clicked theme.
+fn theme_tiles(
+    ui: &mut Ui,
+    salt: &str,
+    palettes: &[Palette],
+    selected: &str,
+    dark: bool,
+) -> Option<String> {
+    let colors = theme::colors(ui.ctx());
+    let width = ui.available_width();
+    let gap = 10.0;
+    let columns = (((width + gap) / (96.0 + gap)).floor() as usize).max(1);
+    let tile = (width - gap * (columns as f32 - 1.0)) / columns as f32;
+    let height = tile * 0.5 + 24.0;
+    let mut clicked = None;
+    for row in palettes.chunks(columns) {
+        let (area, _) = ui.allocate_exact_size(vec2(width, height), Sense::hover());
+        for (column, palette) in row.iter().enumerate() {
+            let rect = Rect::from_min_size(
+                pos2(area.left() + column as f32 * (tile + gap), area.top()),
+                vec2(tile, height),
+            );
+            let response = ui.interact(
+                rect,
+                ui.scope_id().with((salt, &palette.name)),
+                Sense::click(),
+            );
+            theme::follow_focus(&response);
+            let on = palette.name == selected;
+            response.widget_info(|| {
+                egui::WidgetInfo::selected(egui::Role::RadioButton, true, on, &palette.name)
+            });
+            let look = palette.colors(dark);
+            let picture = Rect::from_min_size(rect.min, vec2(tile, tile * 0.5));
+            let painter = ui.painter();
+            painter.rect_filled(picture, CornerRadius::same(8), look.bg);
+            let side = Rect::from_min_max(
+                picture.min,
+                pos2(picture.left() + picture.width() * 0.28, picture.bottom()),
+            );
+            painter.rect_filled(
+                side,
+                CornerRadius {
+                    nw: 8,
+                    sw: 8,
+                    ne: 0,
+                    se: 0,
+                },
+                look.sidebar,
+            );
+            let bar = Rect::from_min_max(
+                pos2(side.right(), picture.bottom() - picture.height() * 0.22),
+                picture.max,
+            );
+            painter.rect_filled(
+                bar,
+                CornerRadius {
+                    se: 8,
+                    ..CornerRadius::ZERO
+                },
+                look.bar,
+            );
+            let x = side.right() + 8.0;
+            for (index, (color, share)) in [(look.text, 0.55), (look.muted, 0.4)]
+                .into_iter()
+                .enumerate()
+            {
+                let y = picture.top() + 9.0 + index as f32 * 8.0;
+                let line =
+                    Rect::from_min_size(pos2(x, y), vec2((picture.right() - x - 8.0) * share, 4.0));
+                painter.rect_filled(line, CornerRadius::same(2), color);
+            }
+            painter.circle_filled(
+                pos2(bar.center().x, bar.center().y),
+                (bar.height() * 0.32).max(3.0),
+                look.accent,
+            );
+            let ring = if on {
+                Stroke::new(2.0, colors.accent_text)
+            } else if response.hovered() {
+                Stroke::new(1.0, colors.muted)
+            } else {
+                Stroke::new(1.0, colors.line)
+            };
+            painter.rect_stroke(
+                picture,
+                CornerRadius::same(8),
+                ring,
+                if on {
+                    StrokeKind::Outside
+                } else {
+                    StrokeKind::Inside
+                },
+            );
+            theme::clipped(
+                painter,
+                pos2(rect.left(), picture.bottom() + 5.0),
+                &palette.name,
+                if on {
+                    strong(Size::SMALL)
+                } else {
+                    regular(Size::SMALL)
+                },
+                if on { colors.text } else { colors.muted },
+                tile,
+            );
+            theme::focus_ring(ui, &response, picture, CornerRadius::same(8));
+            if response
+                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                .on_hover_text(&palette.name)
+                .clicked()
+            {
+                clicked = Some(palette.name.clone());
+            }
+        }
+        ui.add_space(gap);
+    }
+    clicked
 }
 
 /// A miniature of the player in the given colours, drawn at its own reduced sizes.
@@ -1586,6 +1948,8 @@ mod tests {
                     library: signed_in.then_some([1200, 90, 4]),
                     output: Some("Speakers"),
                     audio_error: None,
+                    devices: &[],
+                    chosen_output: None,
                 },
             }
         }
@@ -1634,6 +1998,22 @@ mod tests {
             self.frame(Vec::new());
             let (_, widgets) = self.frame(Vec::new());
             widgets.into_iter().map(|(label, _)| label).collect()
+        }
+
+        /// Scrolls the dialog's content down by `by` points, as a trackpad would.
+        fn scroll(&mut self, by: f32) {
+            let pos = pos2(700.0, 400.0);
+            self.frame(vec![egui::Event::PointerMoved(pos)]);
+            self.frame(vec![egui::Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Point,
+                delta: vec2(0.0, -by),
+                phase: egui::TouchPhase::Move,
+                source: egui::MouseWheelSource::Unknown,
+                modifiers: egui::Modifiers::NONE,
+            }]);
+            for _ in 0..40 {
+                self.frame(Vec::new());
+            }
         }
 
         fn click(&mut self, label: &str) -> Vec<Action> {
@@ -1752,8 +2132,37 @@ mod tests {
     }
 
     #[test]
+    fn hex_values_read_with_or_without_a_hash() {
+        assert_eq!(parse_hex("#a5b0ff"), Some([0xa5, 0xb0, 0xff]));
+        assert_eq!(parse_hex(" A5B0FF "), Some([0xa5, 0xb0, 0xff]));
+        assert_eq!(parse_hex("#a5b0f"), None);
+        assert_eq!(parse_hex("#zzzzzz"), None);
+        assert_eq!(hex([0xa5, 0xb0, 0xff]), "#a5b0ff");
+    }
+
+    #[test]
+    fn exported_themes_import_under_a_free_name() {
+        let mut preferences = Preferences::default();
+        let json = serde_json::to_string(&presets()[0]).unwrap();
+        let name = import_theme(&json, &mut preferences).unwrap();
+        assert_eq!(name, format!("{} 2", presets()[0].name));
+        assert_eq!(
+            import_theme(&json, &mut preferences).unwrap(),
+            format!("{} 3", presets()[0].name)
+        );
+        assert_eq!(preferences.custom.len(), 2);
+        assert!(import_theme("not json", &mut preferences).is_err());
+        let mut unreadable = presets()[0].clone();
+        unreadable.dark.text = unreadable.dark.bg;
+        let json = serde_json::to_string(&unreadable).unwrap();
+        assert!(import_theme(&json, &mut preferences).is_err());
+    }
+
+    #[test]
     fn duplicating_a_theme_opens_the_editor_and_cancel_returns() {
         let mut dialog = Dialog::new(Section::Appearance, true);
+        // The theme actions sit under the theme tiles.
+        dialog.scroll(2000.0);
         dialog.click("Duplicate");
         assert!(dialog.window.draft.is_some());
         assert!(dialog.labels().iter().any(|label| label == "Background"));
@@ -1861,6 +2270,8 @@ mod tests {
             library: None,
             output: None,
             audio_error: None,
+            devices: &[],
+            chosen_output: None,
         };
         assert_eq!(state.active_quality(), Quality::K128);
         state.premium = true;
