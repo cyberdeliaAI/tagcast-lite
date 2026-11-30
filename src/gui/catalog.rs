@@ -8,6 +8,8 @@ use std::{
 
 use tagcast_player::account::{Library, Track, fold, sort_key};
 
+use super::grid::SectionKey;
+
 pub struct Album {
     pub id: u64,
     pub name: String,
@@ -52,6 +54,17 @@ impl Album {
             sort_name: String::new(),
             added,
             rating,
+        }
+    }
+
+    /// The heading this album goes under when the grid is sorted by `sort`.
+    /// Sorts without a natural grouping have no headings.
+    pub fn section(&self, sort: AlbumSort) -> Option<SectionKey> {
+        match sort {
+            AlbumSort::Year => Some(SectionKey::Year(self.year)),
+            AlbumSort::Artist => Some(SectionKey::letter(&self.sort_artist)),
+            AlbumSort::Title => Some(SectionKey::letter(&self.sort_name)),
+            AlbumSort::Added | AlbumSort::Rating | AlbumSort::Random => None,
         }
     }
 
@@ -144,6 +157,65 @@ impl AlbumSort {
             Self::Random => "Random",
         }
     }
+}
+
+/// Words that mark a trailing part of a title as an edition rather than the
+/// song's name, as in "(2010 Remaster)", "[Mono]" or " - Radio Edit".
+const EDITION_WORDS: &[&str] = &[
+    "acoustic",
+    "anniversary",
+    "bonus",
+    "deluxe",
+    "demo",
+    "edit",
+    "edition",
+    "extended",
+    "instrumental",
+    "live",
+    "mix",
+    "mono",
+    "remaster",
+    "remastered",
+    "remix",
+    "single",
+    "stereo",
+    "take",
+    "unplugged",
+    "version",
+];
+
+fn edition_words(text: &str) -> bool {
+    text.split(|c: char| !c.is_alphanumeric())
+        .any(|word| EDITION_WORDS.contains(&word.to_lowercase().as_str()))
+}
+
+/// Where an edition suffix starts in a title, including the space before it.
+/// Trailing groups in brackets count, and so does a last " - " part. The
+/// title itself always keeps some text.
+pub fn edition_start(title: &str) -> Option<usize> {
+    let mut start = None;
+    let mut rest = title.trim_end();
+    loop {
+        let close = match rest.chars().last() {
+            Some(')') => '(',
+            Some(']') => '[',
+            _ => break,
+        };
+        let Some(open) = rest.rfind(close) else { break };
+        if !edition_words(&rest[open..]) || rest[..open].trim().is_empty() {
+            break;
+        }
+        rest = rest[..open].trim_end();
+        start = Some(rest.len());
+    }
+    if start.is_none()
+        && let Some(dash) = rest.rfind(" - ")
+        && edition_words(&rest[dash..])
+        && !rest[..dash].trim().is_empty()
+    {
+        start = Some(dash);
+    }
+    start
 }
 
 fn compare_known<T: Ord + Default + PartialEq>(a: T, b: T, descending: bool) -> Ordering {
@@ -946,6 +1018,24 @@ fn group_digits(n: usize) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn edition_suffixes_are_found_and_titles_keep_their_brackets() {
+        fn suffix(title: &str) -> Option<&str> {
+            edition_start(title).map(|at| &title[at..])
+        }
+        assert_eq!(suffix("Heroes (2017 Remaster)"), Some(" (2017 Remaster)"));
+        assert_eq!(
+            suffix("Song [Mono] (Remastered 2009)"),
+            Some(" [Mono] (Remastered 2009)")
+        );
+        assert_eq!(suffix("Song - Radio Edit"), Some(" - Radio Edit"));
+        assert_eq!(suffix("Song (feat. Someone)"), None);
+        assert_eq!(suffix("(I Can't Get No) Satisfaction"), None);
+        assert_eq!(suffix("Part 1 - The Beginning"), None);
+        assert_eq!(suffix("(Live)"), None, "a title is never only a suffix");
+        assert_eq!(suffix("Plain"), None);
+    }
+
     use super::*;
 
     #[test]

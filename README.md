@@ -111,13 +111,19 @@ locally saved favourites, queue and listening history.
   sets returned by iBroadcast and can group matching separate discs locally.
   The Albums sort buttons switch between
   artist, title, release year, date added, iBroadcast rating and random order.
-  Click the active sort again to reverse it or reshuffle. Each change returns
-  to the top of the grid. Date Added and Rating show the values below the covers.
+  The button next to them reverses the order, or reshuffles. Sorting by artist
+  or title adds a heading per letter, and by year a heading per year, with a
+  jump index of letters or decades on the right. S, M and L set the cover size
+  for albums and artists. Date Added and Rating show the values below the covers.
 - **Browse:** Genres, Tags and Years have searchable cards with album and
-  track counts. Open a card to browse or play the matching albums.
-- **Songs:** double-click to play from that song. Right-click for Play next,
-  Add to queue, Go to album and Go to artist. Click a column header in Songs
-  to sort.
+  track counts. Years sorted by year fall into decades, and each year has a
+  bar for its number of albums. Open a card to browse or play the matching albums.
+- **Songs:** double-click to play from that song. Hover a song for its play
+  button, a star for Favourites and ⋯ for Play next, Add to queue, Go to album
+  and Go to artist; right-click gives the same menu. Edition notes such as
+  "(2010 Remaster)" are dimmed. Click a column header in Songs to sort, drag the
+  edge between two columns to resize them, and right-click the header to show
+  or hide Artist, Album and Year.
 - **Play and Shuffle** on an album, artist or playlist page replace the queue.
   The ⋯ button next to them adds everything to the queue instead.
 - **Now-playing bar:** shuffle, previous, play/pause, next and repeat (off,

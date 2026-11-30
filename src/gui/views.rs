@@ -21,6 +21,7 @@ use super::{
         self, AlbumSort, Artist, ArtistRole, ArtistSort, BrowseGroup, BrowseKind, BrowseSort,
         Catalog, DiscSection, GroupSummary, SongSort, count, format_length, format_time,
     },
+    grid::{self, CoverSize},
     quality_label,
     theme::{self, Icon, Size, clipped, paint_icon, regular, strong},
 };
@@ -34,8 +35,11 @@ const GAP: f32 = 14.0;
 enum Number {
     Track,
     Index,
+    /// The album cover instead of a number, for lists where a row number says little.
+    Cover,
 }
 
+/// The columns a table can show. The user's `ColumnPrefs` can hide some of them.
 #[derive(Clone, Copy)]
 struct ListStyle {
     number: Number,
@@ -45,6 +49,31 @@ struct ListStyle {
     removable: bool,
 }
 
+/// Which optional song columns show, and how the flexible ones share the width.
+#[derive(Clone, Copy, PartialEq, Debug, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub(super) struct ColumnPrefs {
+    pub artist: bool,
+    pub album: bool,
+    pub year: bool,
+    /// Relative widths of the title, artist and album columns.
+    pub widths: [f32; 3],
+}
+
+impl Default for ColumnPrefs {
+    fn default() -> Self {
+        Self {
+            artist: true,
+            album: true,
+            year: true,
+            widths: [3.0, 2.0, 2.0],
+        }
+    }
+}
+
+/// The narrowest share a flexible column can be dragged to.
+const MIN_SHARE: f32 = 0.6;
+
 enum RowEvent {
     Play(usize),
     Next(usize),
@@ -53,6 +82,27 @@ enum RowEvent {
     Artist(usize),
     Remove(usize),
     Select(u64),
+    /// Star or unstar this song on this computer.
+    Star(u64),
+}
+
+/// Whether a song is a favourite, and where.
+#[derive(Clone, Copy, PartialEq)]
+enum Favourite {
+    No,
+    Local,
+    /// Marked in iBroadcast; Lite shows it but does not change it.
+    Remote,
+}
+
+fn favourite_of(catalog: &Catalog, local: &[u64], track: u64) -> Favourite {
+    if catalog.library.favourite_tracks.contains(&track) {
+        Favourite::Remote
+    } else if local.contains(&track) {
+        Favourite::Local
+    } else {
+        Favourite::No
+    }
 }
 
 struct Columns {
@@ -61,21 +111,30 @@ struct Columns {
     artist: Option<Rangef>,
     album: Option<Rangef>,
     year: Option<Rangef>,
+    actions: Rangef,
     time: Rangef,
     remove: Option<Rangef>,
+    /// Width per share of the flexible columns.
+    unit: f32,
 }
 
 impl Columns {
-    fn new(left: f32, width: f32, style: ListStyle) -> Self {
+    fn new(left: f32, width: f32, style: ListStyle, prefs: &ColumnPrefs) -> Self {
+        let artist_on = style.artist && prefs.artist;
+        let album_on = style.album && prefs.album;
+        let year_on = style.year && prefs.year;
+        let [title_share, artist_share, album_share] = prefs.widths.map(|w| w.max(MIN_SHARE));
         let fixed = 40.0
+            + 52.0
             + 56.0
-            + if style.year { 52.0 + GAP } else { 0.0 }
+            + if year_on { 52.0 + GAP } else { 0.0 }
             + if style.removable { 30.0 } else { 0.0 }
             + GAP * 2.0;
-        let weights =
-            3.0 + if style.artist { 2.0 } else { 0.0 } + if style.album { 2.0 } else { 0.0 };
-        let flexible_gaps = GAP * (f32::from(style.artist) + f32::from(style.album));
-        let unit = ((width - fixed - flexible_gaps) / weights).max(20.0);
+        let weights = title_share
+            + if artist_on { artist_share } else { 0.0 }
+            + if album_on { album_share } else { 0.0 };
+        let flexible_gaps = GAP * (f32::from(artist_on) + f32::from(album_on));
+        let unit = ((width - fixed - flexible_gaps) / weights).max(12.0);
         let mut x = left;
         let mut take = |w: f32, gap: f32| {
             let r = Rangef::new(x, x + w);
@@ -83,10 +142,11 @@ impl Columns {
             r
         };
         let number = take(40.0, GAP);
-        let title = take(unit * 3.0, GAP);
-        let artist = style.artist.then(|| take(unit * 2.0, GAP));
-        let album = style.album.then(|| take(unit * 2.0, GAP));
-        let year = style.year.then(|| take(52.0, GAP));
+        let title = take(unit * title_share, GAP);
+        let artist = artist_on.then(|| take(unit * artist_share, GAP));
+        let album = album_on.then(|| take(unit * album_share, GAP));
+        let year = year_on.then(|| take(52.0, GAP));
+        let actions = take(52.0, 0.0);
         let time = take(56.0, 0.0);
         let remove = style.removable.then(|| take(30.0, 0.0));
         Self {
@@ -95,8 +155,10 @@ impl Columns {
             artist,
             album,
             year,
+            actions,
             time,
             remove,
+            unit,
         }
     }
 }
@@ -106,12 +168,20 @@ struct RowState {
     playing: bool,
     selected: bool,
     dim: bool,
+    favourite: Favourite,
+    /// For `Number::Cover`: the cover, once it has loaded.
+    cover: Option<egui::TextureId>,
 }
 
-fn header_row(ui: &mut Ui, style: ListStyle, sort: Option<(SongSort, bool)>) -> Option<SongSort> {
+fn header_row(
+    ui: &mut Ui,
+    style: ListStyle,
+    sort: Option<(SongSort, bool)>,
+    prefs: &mut ColumnPrefs,
+) -> Option<SongSort> {
     let colors = theme::colors(ui.ctx());
-    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 26.0), Sense::hover());
-    let cols = Columns::new(rect.left() + 8.0, rect.width() - 16.0, style);
+    let (rect, header) = ui.allocate_exact_size(vec2(ui.available_width(), 26.0), Sense::click());
+    let cols = Columns::new(rect.left() + 8.0, rect.width() - 16.0, style, prefs);
     let mut clicked = None;
     let mut cell = |range: Option<Rangef>, label: &str, key: Option<SongSort>, right: bool| {
         let Some(range) = range else { return };
@@ -152,23 +222,154 @@ fn header_row(ui: &mut Ui, style: ListStyle, sort: Option<(SongSort, bool)>) -> 
         ui.painter()
             .text(pos, align, text, strong(Size::MICRO), color);
         if let Some((key, response)) = response
-            && response.on_hover_cursor(CursorIcon::PointingHand).clicked()
+            && response
+                .on_hover_cursor(CursorIcon::PointingHand)
+                .on_hover_text("Sort by this column. Right-click to choose columns.")
+                .clicked()
         {
             clicked = Some(key);
         }
     };
-    cell(Some(cols.number), "#", None, false);
+    let number = if style.number == Number::Cover {
+        ""
+    } else {
+        "#"
+    };
+    cell(Some(cols.number), number, None, false);
     cell(Some(cols.title), "TITLE", Some(SongSort::Title), false);
     cell(cols.artist, "ARTIST", Some(SongSort::Artist), false);
     cell(cols.album, "ALBUM", Some(SongSort::Album), false);
     cell(cols.year, "YEAR", Some(SongSort::Year), false);
     cell(Some(cols.time), "TIME", Some(SongSort::Time), true);
+
+    // Drag the edge after a flexible column to share the width differently.
+    let flexible: Vec<(Rangef, usize)> = [
+        Some((cols.title, 0)),
+        cols.artist.map(|r| (r, 1)),
+        cols.album.map(|r| (r, 2)),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
+    for pair in flexible.windows(2) {
+        let (left, left_index) = pair[0];
+        let (_, right_index) = pair[1];
+        let x = left.max + GAP / 2.0;
+        let handle = Rect::from_center_size(pos2(x, rect.center().y), vec2(8.0, rect.height()));
+        let response = ui
+            .interact(
+                handle,
+                ui.scope_id().with(("column-edge", left_index)),
+                Sense::drag(),
+            )
+            .on_hover_cursor(CursorIcon::ResizeColumn);
+        if response.hovered() || response.dragged() {
+            ui.painter().vline(
+                x,
+                rect.y_range().shrink(5.0),
+                Stroke::new(1.5, colors.accent_text),
+            );
+        }
+        if response.dragged() {
+            let delta = response.drag_delta().x / cols.unit;
+            let (a, b) = (prefs.widths[left_index], prefs.widths[right_index]);
+            let delta = delta.clamp(MIN_SHARE - a, b - MIN_SHARE);
+            prefs.widths[left_index] = a + delta;
+            prefs.widths[right_index] = b - delta;
+        }
+        if response.double_clicked() {
+            let defaults = ColumnPrefs::default().widths;
+            prefs.widths[left_index] = defaults[left_index];
+            prefs.widths[right_index] = defaults[right_index];
+        }
+    }
+    header.context_menu(|ui| {
+        ui.set_min_width(170.0);
+        ui.label(
+            RichText::new("COLUMNS")
+                .font(strong(Size::MICRO))
+                .color(colors.faint),
+        );
+        if style.artist {
+            ui.checkbox(&mut prefs.artist, "Artist");
+        }
+        if style.album {
+            ui.checkbox(&mut prefs.album, "Album");
+        }
+        if style.year {
+            ui.checkbox(&mut prefs.year, "Year");
+        }
+        ui.separator();
+        if ui.button("Reset column widths").clicked() {
+            prefs.widths = ColumnPrefs::default().widths;
+            ui.close();
+        }
+    });
     ui.painter().hline(
         rect.x_range(),
         rect.bottom() - 0.5,
         Stroke::new(1.0, colors.line),
     );
     clicked
+}
+
+/// The menu for a song row, from right-click or its ⋯ button.
+fn row_menu(
+    ui: &mut Ui,
+    row: usize,
+    track: &Track,
+    style: ListStyle,
+    favourite: Favourite,
+    album: bool,
+    events: &mut Vec<RowEvent>,
+) {
+    ui.set_min_width(190.0);
+    if ui.button("Play").clicked() {
+        events.push(RowEvent::Play(row));
+        ui.close();
+    }
+    if ui.button("Play next").clicked() {
+        events.push(RowEvent::Next(row));
+        ui.close();
+    }
+    if ui.button("Add to queue").clicked() {
+        events.push(RowEvent::Enqueue(row));
+        ui.close();
+    }
+    ui.separator();
+    match favourite {
+        Favourite::Remote => {
+            ui.add_enabled(false, egui::Button::new("Favourite in iBroadcast"));
+        }
+        Favourite::Local => {
+            if ui.button("Remove from Favourites").clicked() {
+                events.push(RowEvent::Star(track.id));
+                ui.close();
+            }
+        }
+        Favourite::No => {
+            if ui.button("Add to Favourites").clicked() {
+                events.push(RowEvent::Star(track.id));
+                ui.close();
+            }
+        }
+    }
+    ui.separator();
+    if album && ui.button("Go to album").clicked() {
+        events.push(RowEvent::Album(row));
+        ui.close();
+    }
+    if ui.button("Go to artist").clicked() {
+        events.push(RowEvent::Artist(row));
+        ui.close();
+    }
+    if style.removable {
+        ui.separator();
+        if ui.button("Remove from queue").clicked() {
+            events.push(RowEvent::Remove(row));
+            ui.close();
+        }
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -178,6 +379,7 @@ fn track_row(
     track: &Track,
     number: usize,
     style: ListStyle,
+    prefs: &ColumnPrefs,
     state: RowState,
     album_name: Option<&str>,
     events: &mut Vec<RowEvent>,
@@ -198,8 +400,10 @@ fn track_row(
     }
     theme::focus_ring_inside(ui, &response, rect, CornerRadius::same(6));
     let id = ui.scope_id().with(("track-row", row));
-    let hovered = ui.rect_contains_pointer(rect) || response.context_menu_opened();
-    let cols = Columns::new(rect.left() + 8.0, rect.width() - 16.0, style);
+    let more_id = id.with("more");
+    let menu_open = egui::Popup::is_id_open(ui.ctx(), more_id);
+    let hovered = ui.rect_contains_pointer(rect) || response.context_menu_opened() || menu_open;
+    let cols = Columns::new(rect.left() + 8.0, rect.width() - 16.0, style, prefs);
     let painter = ui.painter().clone();
     let fill = if state.selected {
         colors.surface_hi
@@ -219,16 +423,37 @@ fn track_row(
         (colors.text, colors.muted)
     };
 
-    // Number, or a play button while hovered, or the playing indicator.
+    // The number or cover; the playing song shows bars instead, and a
+    // hovered row shows a play button there.
     let number_rect = Rect::from_x_y_ranges(cols.number, rect.y_range());
     let icon_rect = Rect::from_center_size(pos2(number_rect.left() + 11.0, y), Vec2::splat(15.0));
-    if state.current && state.playing && !hovered {
-        paint_icon(&painter, icon_rect, Icon::Bars, colors.accent_text);
-    } else if hovered {
-        let play = ui.interact(number_rect, id.with("play"), Sense::click());
+    let cover_rect = Rect::from_min_size(pos2(number_rect.left(), y - 13.0), Vec2::splat(26.0));
+    let cover = style.number == Number::Cover;
+    if cover {
+        theme::cover(&painter, cover_rect, state.cover, 4, &track.album);
+    }
+    let (icon_rect, icon_fill) = if cover {
+        let veil = Color32::from_black_alpha(140);
+        (cover_rect.shrink(6.0), Some(veil))
+    } else {
+        (icon_rect, None)
+    };
+    if hovered {
+        let target = if cover { cover_rect } else { number_rect };
+        let play = ui.interact(target, id.with("play"), Sense::click());
         play.widget_info(|| {
             egui::WidgetInfo::labeled(egui::Role::Button, enabled, format!("Play {}", track.title))
         });
+        if let Some(veil) = icon_fill {
+            painter.rect_filled(cover_rect, CornerRadius::same(4), veil);
+        }
+        let ink = if cover {
+            Color32::WHITE
+        } else if play.hovered() {
+            colors.play
+        } else {
+            colors.text
+        };
         paint_icon(
             &painter,
             icon_rect,
@@ -237,16 +462,27 @@ fn track_row(
             } else {
                 Icon::Play
             },
-            if play.hovered() {
-                colors.play
-            } else {
-                colors.text
-            },
+            ink,
         );
         if play.on_hover_cursor(CursorIcon::PointingHand).clicked() {
             events.push(RowEvent::Play(row));
         }
-    } else {
+    } else if state.current {
+        if let Some(veil) = icon_fill {
+            painter.rect_filled(cover_rect, CornerRadius::same(4), veil);
+        }
+        let icon = if state.playing {
+            Icon::Bars
+        } else {
+            Icon::BarsStill
+        };
+        let ink = if cover {
+            Color32::WHITE
+        } else {
+            colors.accent_text
+        };
+        paint_icon(&painter, icon_rect, icon, ink);
+    } else if !cover {
         let label = if number == 0 {
             "–".to_owned()
         } else {
@@ -257,11 +493,7 @@ fn track_row(
             Align2::LEFT_CENTER,
             label,
             regular(Size::SMALL),
-            if state.current {
-                colors.accent_text
-            } else {
-                colors.faint
-            },
+            colors.faint,
         );
     }
 
@@ -270,16 +502,20 @@ fn track_row(
     } else {
         text
     };
-    clipped(
+    let title_font = if state.current {
+        strong(Size::BODY)
+    } else {
+        font.clone()
+    };
+    let split = catalog::edition_start(&track.title).unwrap_or(track.title.len());
+    theme::clipped_split(
         &painter,
         pos2(cols.title.min, y - 8.5),
         &track.title,
-        if state.current {
-            strong(Size::BODY)
-        } else {
-            font.clone()
-        },
+        split,
+        title_font,
         title_color,
+        colors.faint,
         cols.title.span(),
     );
 
@@ -301,7 +537,7 @@ fn track_row(
             painter.hline(
                 shown.x_range(),
                 shown.bottom() + 1.0,
-                Stroke::new(1.0, muted),
+                Stroke::new(1.0, colors.text),
             );
         }
         response.on_hover_cursor(CursorIcon::PointingHand).clicked()
@@ -333,6 +569,39 @@ fn track_row(
             muted,
         );
     }
+
+    // A favourite always shows its star; the ⋯ button only on hover.
+    let star_rect = Rect::from_center_size(pos2(cols.actions.min + 13.0, y), Vec2::splat(24.0));
+    let more_rect = Rect::from_center_size(pos2(cols.actions.min + 39.0, y), Vec2::splat(24.0));
+    let starred = state.favourite != Favourite::No;
+    if hovered || starred {
+        let (tip, color) = match state.favourite {
+            Favourite::Remote => ("Favourite in iBroadcast", colors.accent_text),
+            Favourite::Local => ("Remove from Favourites", colors.accent_text),
+            Favourite::No => ("Add to Favourites on this computer", colors.muted),
+        };
+        let mut child = ui.new_child(UiBuilder::new().max_rect(star_rect));
+        let star = theme::icon_button(&mut child, Icon::Star(starred), 24.0, color, tip);
+        if star.clicked() && state.favourite != Favourite::Remote {
+            events.push(RowEvent::Star(track.id));
+        }
+    }
+    if hovered {
+        let mut child = ui.new_child(UiBuilder::new().max_rect(more_rect));
+        let more = theme::icon_button(&mut child, Icon::More, 24.0, colors.muted, "More");
+        egui::Popup::menu(&more).id(more_id).show(|ui| {
+            row_menu(
+                ui,
+                row,
+                track,
+                style,
+                state.favourite,
+                album_name.is_some(),
+                events,
+            )
+        });
+    }
+
     let time = if track.seconds > 0.0 {
         format_time(track.seconds)
     } else {
@@ -369,35 +638,15 @@ fn track_row(
         events.push(RowEvent::Select(track.id));
     }
     response.context_menu(|ui| {
-        ui.set_min_width(180.0);
-        if ui.button("Play").clicked() {
-            events.push(RowEvent::Play(row));
-            ui.close();
-        }
-        if ui.button("Play next").clicked() {
-            events.push(RowEvent::Next(row));
-            ui.close();
-        }
-        if ui.button("Add to queue").clicked() {
-            events.push(RowEvent::Enqueue(row));
-            ui.close();
-        }
-        ui.separator();
-        if album_name.is_some() && ui.button("Go to album").clicked() {
-            events.push(RowEvent::Album(row));
-            ui.close();
-        }
-        if ui.button("Go to artist").clicked() {
-            events.push(RowEvent::Artist(row));
-            ui.close();
-        }
-        if style.removable {
-            ui.separator();
-            if ui.button("Remove from queue").clicked() {
-                events.push(RowEvent::Remove(row));
-                ui.close();
-            }
-        }
+        row_menu(
+            ui,
+            row,
+            track,
+            style,
+            state.favourite,
+            album_name.is_some(),
+            events,
+        )
     });
 }
 
@@ -447,19 +696,38 @@ fn disc_heading(ui: &mut Ui, number: u64) {
 
 /// A virtualised list of library tracks. Row events refer to positions in `rows`.
 #[allow(clippy::too_many_arguments)]
+/// What a song table needs from the app besides its rows.
+struct ListContext<'a> {
+    catalog: &'a Catalog,
+    art: &'a mut Artwork,
+    prefs: &'a mut ColumnPrefs,
+    /// Songs starred on this computer.
+    local: &'a [u64],
+    now: (Option<u64>, bool),
+    selected: Option<u64>,
+}
+
+#[allow(clippy::too_many_arguments)]
 fn library_list(
     ui: &mut Ui,
     salt: &str,
-    catalog: &Catalog,
+    list: ListContext,
     rows: &[usize],
     sections: &[DiscSection],
     style: ListStyle,
-    now: (Option<u64>, bool),
-    selected: Option<u64>,
     sort: Option<(SongSort, bool)>,
     events: &mut Vec<RowEvent>,
 ) -> Option<SongSort> {
-    let sorted = header_row(ui, style, sort);
+    let ListContext {
+        catalog,
+        art,
+        prefs,
+        local,
+        now,
+        selected,
+    } = list;
+    let sorted = header_row(ui, style, sort, prefs);
+    let prefs = *prefs;
     ui.add_space(4.0);
     ui.scope(|ui| {
         ui.spacing_mut().item_spacing.y = 0.0;
@@ -480,16 +748,28 @@ fn library_list(
                     let number = match style.number {
                         Number::Track if encoded => (track.number % 100) as usize,
                         Number::Track => track.number as usize,
-                        Number::Index => row + 1,
+                        Number::Index | Number::Cover => row + 1,
                     };
+                    let album = catalog.album_of(track);
+                    let cover = (style.number == Number::Cover)
+                        .then(|| {
+                            let artwork = album.map_or(track.artwork, |a| a.artwork);
+                            art.get(artwork, ArtSize::Small, &catalog.library)
+                                .map(|image| image.0)
+                        })
+                        .flatten();
                     let state = RowState {
                         current: now.0 == Some(track.id),
                         playing: now.1,
                         selected: selected == Some(track.id),
                         dim: false,
+                        favourite: favourite_of(catalog, local, track.id),
+                        cover,
                     };
-                    let album_name = catalog.album_of(track).map(|album| album.name.as_str());
-                    track_row(ui, row, track, number, style, state, album_name, events);
+                    let album_name = album.map(|album| album.name.as_str());
+                    track_row(
+                        ui, row, track, number, style, &prefs, state, album_name, events,
+                    );
                 }
                 ui.add_space(24.0);
             });
@@ -537,6 +817,7 @@ fn row_actions(
             }
             RowEvent::Remove(_) => {}
             RowEvent::Select(id) => *app_selected = Some(id),
+            RowEvent::Star(id) => actions.push(Action::ToggleFavouriteTrack(id)),
         }
     }
 }
@@ -550,6 +831,19 @@ enum TileEvent {
     Artist(usize),
 }
 
+/// The text under a cover: the title over `rows` lines, the artist and year,
+/// and an optional detail line.
+fn tile_text_height(ui: &Ui, rows: usize, detail: bool) -> f32 {
+    let (title, small) = ui.fonts_mut(|fonts| {
+        (
+            fonts.row_height(&strong(Size::BODY)),
+            fonts.row_height(&regular(Size::SMALL)),
+        )
+    });
+    8.0 + title * rows as f32 + 3.0 + small + if detail { 2.0 + small } else { 0.0 }
+}
+
+#[allow(clippy::too_many_arguments)]
 fn album_tile(
     ui: &mut Ui,
     rect: Rect,
@@ -557,6 +851,8 @@ fn album_tile(
     art: &mut Artwork,
     album_index: usize,
     playing_album: Option<u64>,
+    title_rows: usize,
+    detail: Option<String>,
     events: &mut Vec<TileEvent>,
 ) {
     let colors = theme::colors(ui.ctx());
@@ -590,31 +886,50 @@ fn album_tile(
     }
     let y = cover_rect.bottom() + 8.0;
     let current = playing_album == Some(album.id);
-    clipped(
+    let title_color = if current {
+        colors.accent_text
+    } else {
+        colors.text
+    };
+    let title = theme::lines(
         painter,
-        pos2(rect.left(), y),
         &album.name,
         strong(Size::BODY),
-        if current {
-            colors.accent_text
-        } else {
-            colors.text
-        },
+        title_color,
         rect.width(),
+        title_rows,
     );
+    let cut = title.elided;
+    let sub_y = y + title.size().y + 3.0;
+    painter.galley(pos2(rect.left(), y), title, title_color);
     let sub = if album.year > 0 {
         format!("{} · {}", album.artist, album.year)
     } else {
         album.artist.clone()
     };
-    clipped(
+    let sub_rect = clipped(
         painter,
-        pos2(rect.left(), y + 19.0),
+        pos2(rect.left(), sub_y),
         &sub,
         regular(Size::SMALL),
         colors.muted,
         rect.width(),
     );
+    if let Some(detail) = &detail {
+        clipped(
+            painter,
+            pos2(rect.left(), sub_rect.bottom() + 2.0),
+            detail,
+            regular(Size::SMALL),
+            colors.muted,
+            rect.width(),
+        );
+    }
+    let response = if cut && hovered {
+        response.on_hover_text(format!("{}\n{sub}", album.name))
+    } else {
+        response
+    };
 
     if hovered {
         let center = cover_rect.right_bottom() - vec2(26.0, 26.0);
@@ -695,62 +1010,77 @@ struct AlbumGrid {
     salt: &'static str,
     reset: bool,
     detail: Option<AlbumSort>,
+    /// Headings and the jump index follow this sort. `None` draws neither.
+    sections: Option<AlbumSort>,
+    size: CoverSize,
 }
 
-fn group_card(ui: &mut Ui, rect: Rect, group: &GroupSummary) -> bool {
+/// A genre, tag or year: its name on one line, the counts below, and for
+/// years a bar for how many albums it holds next to the busiest year.
+fn group_card(ui: &mut Ui, rect: Rect, group: &GroupSummary, share: Option<f32>) -> bool {
     let colors = theme::colors(ui.ctx());
     let id = ui.make_persistent_id(("browse-group", &group.name));
     let response = ui.interact(rect, id, Sense::click());
-    let albums = count(group.albums, "album", "albums");
-    let tracks = count(group.tracks, "track", "tracks");
+    let counts = format!(
+        "{} · {}",
+        count(group.albums, "album", "albums"),
+        count(group.tracks, "track", "tracks")
+    );
     response.widget_info(|| {
         egui::WidgetInfo::labeled(
             egui::Role::Button,
             ui.is_enabled(),
-            format!("{} · {albums} · {tracks}", group.name),
+            format!("{} · {counts}", group.name),
         )
     });
     let active = response.hovered() || response.has_focus();
     let painter = ui.painter();
     painter.rect(
         rect,
-        CornerRadius::same(10),
+        CornerRadius::same(12),
         if active {
             colors.surface_hi
         } else {
             colors.surface
         },
-        Stroke::new(
-            1.0,
-            if active {
-                colors.accent_text
-            } else {
-                colors.line
-            },
-        ),
+        Stroke::new(1.0, colors.line),
         egui::StrokeKind::Inside,
     );
-    let right = rect.right() - 13.0;
-    let center = rect.center().y;
-    let albums = painter.layout_no_wrap(albums, regular(Size::SMALL), colors.muted);
-    let tracks = painter.layout_no_wrap(tracks, regular(Size::SMALL), colors.muted);
-    let label_width = rect.width() - 40.0 - albums.size().x.max(tracks.size().x);
-    let top = center - 9.0 - albums.size().y / 2.0;
-    let bottom = center + 9.0 - tracks.size().y / 2.0;
-    painter.galley(pos2(right - albums.size().x, top), albums, colors.muted);
-    painter.galley(pos2(right - tracks.size().x, bottom), tracks, colors.muted);
-    let font = strong(Size::LEAD);
-    let name_height = painter.fonts_mut(|f| f.row_height(&font));
+    let inner = rect.shrink2(vec2(14.0, 12.0));
+    let name = clipped(
+        painter,
+        inner.min,
+        &group.name,
+        strong(Size::LEAD),
+        colors.text,
+        inner.width(),
+    );
     clipped(
         painter,
-        pos2(rect.left() + 13.0, center - name_height / 2.0),
-        &group.name,
-        font,
-        colors.text,
-        label_width.max(0.0),
+        pos2(inner.left(), name.bottom() + 4.0),
+        &counts,
+        regular(Size::SMALL),
+        colors.muted,
+        inner.width(),
     );
+    if let Some(share) = share {
+        let track = Rect::from_min_max(
+            pos2(inner.left(), inner.bottom() - 3.0),
+            pos2(inner.right(), inner.bottom()),
+        );
+        painter.rect_filled(track, CornerRadius::same(2), colors.line);
+        let filled = Rect::from_min_max(
+            track.min,
+            pos2(
+                track.left() + track.width() * share.clamp(0.02, 1.0),
+                track.bottom(),
+            ),
+        );
+        painter.rect_filled(filled, CornerRadius::same(2), colors.accent_text);
+    }
+    theme::focus_ring(ui, &response, rect, CornerRadius::same(12));
     response
-        .on_hover_text(&group.name)
+        .on_hover_text(format!("{}\n{counts}", group.name))
         .on_hover_cursor(CursorIcon::PointingHand)
         .clicked()
 }
@@ -764,56 +1094,53 @@ fn album_grid(
     playing_album: Option<u64>,
     actions: &mut Vec<Action>,
 ) {
-    let colors = theme::colors(ui.ctx());
-    let width = ui.available_width() - 4.0;
-    let (columns, tile, gap) = grid_metrics(width, 172.0);
-    let row_height = tile + if display.detail.is_some() { 66.0 } else { 54.0 };
-    let rows = albums.len().div_ceil(columns);
+    let indexed = display.sections.is_some();
+    let width = ui.available_width() - 4.0 - if indexed { grid::JUMP } else { 0.0 };
+    let min = display.size.min_width();
+    let text = tile_text_height(ui, 2, display.detail.is_some());
+    let metrics = grid::Metrics::fill(width, min, min * 1.7, 20.0, text);
+    let signature = grid::Signature {
+        items: albums.len(),
+        first: albums.first().copied().unwrap_or(usize::MAX),
+        last: albums.last().copied().unwrap_or(usize::MAX),
+        source: albums.as_ptr() as usize,
+        kind: display.sections.map_or(0, |sort| sort as u8 + 1),
+        columns: metrics.columns,
+        row_height: metrics.row_height,
+    };
     let mut events = Vec::new();
-    ui.scope(|ui| {
-        ui.spacing_mut().item_spacing.y = gap;
-        grid_scroll(ui, display.salt, display.reset).show_rows(
-            ui,
-            row_height,
-            rows,
-            |ui, range| {
-                for row in range {
-                    let (rect, _) = ui.allocate_exact_size(vec2(width, row_height), Sense::hover());
-                    for column in 0..columns {
-                        let Some(&album) = albums.get(row * columns + column) else {
-                            break;
-                        };
-                        let x = rect.left() + column as f32 * (tile + gap);
-                        let tile_rect =
-                            Rect::from_min_size(pos2(x, rect.top()), vec2(tile, row_height));
-                        album_tile(
-                            ui,
-                            tile_rect,
-                            catalog,
-                            art,
-                            album,
-                            playing_album,
-                            &mut events,
-                        );
-                        if let Some(detail) = display
-                            .detail
-                            .and_then(|sort| catalog.albums[album].sort_detail(sort))
-                        {
-                            clipped(
-                                ui.painter(),
-                                pos2(x, rect.top() + tile + 44.0),
-                                &detail,
-                                regular(Size::SMALL),
-                                colors.muted,
-                                tile,
-                            );
-                        }
-                    }
-                }
-                ui.add_space(12.0);
-            },
-        );
-    });
+    grid::sectioned(
+        ui,
+        display.salt,
+        display.reset,
+        metrics,
+        signature,
+        |item| {
+            display
+                .sections
+                .and_then(|sort| catalog.albums[albums[item]].section(sort))
+        },
+        |ui, rect, item| {
+            let album = albums[item];
+            if !ui.is_rect_visible(rect) {
+                return;
+            }
+            let detail = display
+                .detail
+                .and_then(|sort| catalog.albums[album].sort_detail(sort));
+            album_tile(
+                ui,
+                rect,
+                catalog,
+                art,
+                album,
+                playing_album,
+                2,
+                detail,
+                &mut events,
+            );
+        },
+    );
     tile_actions(catalog, events, actions);
 }
 
@@ -1655,39 +1982,51 @@ impl App {
             return;
         }
 
-        let width = ui.available_width() - 4.0;
-        let (columns, _, gap) = grid_metrics(width, 180.0);
-        let tile = (width - gap * (columns - 1) as f32) / columns as f32;
-        let height = 68.0;
-        ui.scope(|ui| {
-            ui.spacing_mut().item_spacing.y = 14.0;
-            grid_scroll(ui, "browse-groups", reset).show_rows(
-                ui,
-                height,
-                rows.len().div_ceil(columns),
-                |ui, range| {
-                    for row in range {
-                        let (rect, _) = ui.allocate_exact_size(vec2(width, height), Sense::hover());
-                        let start = row * columns;
-                        for (column, &index) in rows[start..].iter().take(columns).enumerate() {
-                            let group = &groups[index];
-                            let left = rect.left() + column as f32 * (tile + gap);
-                            let card =
-                                Rect::from_min_size(pos2(left, rect.top()), vec2(tile, height));
-                            if group_card(ui, card, group) {
-                                let group = match browse.kind {
-                                    BrowseKind::Genres => BrowseGroup::Genre(group.name.clone()),
-                                    BrowseKind::Tags => BrowseGroup::Tag(group.name.clone()),
-                                    BrowseKind::Years => BrowseGroup::Year(group.year()),
-                                };
-                                actions.push(Action::Go(Page::BrowseAlbums(group)));
-                            }
-                        }
-                    }
-                    ui.add_space(12.0);
-                },
-            );
-        });
+        // Years sorted by year fall into decades, with a jump index.
+        let decades =
+            years && matches!(browse.sort, BrowseSort::Ascending | BrowseSort::Descending);
+        let width = ui.available_width() - 4.0 - if decades { grid::JUMP } else { 0.0 };
+        let metrics = grid::Metrics::fill(width, 180.0, 10_000.0, 14.0, 0.0);
+        let metrics = grid::Metrics {
+            row_height: if years { 72.0 } else { 64.0 },
+            ..metrics
+        };
+        let most = rows
+            .iter()
+            .map(|&index| groups[index].albums)
+            .max()
+            .unwrap_or(1)
+            .max(1);
+        let signature = grid::Signature {
+            items: rows.len(),
+            first: rows.first().copied().unwrap_or(usize::MAX),
+            last: rows.last().copied().unwrap_or(usize::MAX),
+            source: rows.as_ptr() as usize,
+            kind: browse.kind as u8 * 8 + browse.sort as u8,
+            columns: metrics.columns,
+            row_height: metrics.row_height,
+        };
+        let kind = browse.kind;
+        grid::sectioned(
+            ui,
+            "browse-groups",
+            reset,
+            metrics,
+            signature,
+            |item| decades.then(|| grid::SectionKey::Decade(groups[rows[item]].year() / 10 * 10)),
+            |ui, rect, item| {
+                let group = &groups[rows[item]];
+                let share = years.then(|| group.albums as f32 / most as f32);
+                if group_card(ui, rect, group, share) {
+                    let group = match kind {
+                        BrowseKind::Genres => BrowseGroup::Genre(group.name.clone()),
+                        BrowseKind::Tags => BrowseGroup::Tag(group.name.clone()),
+                        BrowseKind::Years => BrowseGroup::Year(group.year()),
+                    };
+                    actions.push(Action::Go(Page::BrowseAlbums(group)));
+                }
+            },
+        );
     }
 
     pub(super) fn queue_preview(&mut self, ui: &mut Ui, actions: &mut Vec<Action>) {
@@ -2127,12 +2466,17 @@ impl App {
             library_list(
                 ui,
                 "collection",
-                catalog,
+                ListContext {
+                    catalog,
+                    art: &mut self.art,
+                    prefs: &mut self.settings.columns,
+                    local: &self.listening.tracks,
+                    now,
+                    selected: self.selected,
+                },
                 &rows,
                 &[],
                 style,
-                now,
-                self.selected,
                 None,
                 &mut events,
             );
@@ -2156,7 +2500,7 @@ impl App {
         });
         let mut events = Vec::new();
         let style = ListStyle {
-            number: Number::Index,
+            number: Number::Cover,
             artist: true,
             album: true,
             year: true,
@@ -2166,12 +2510,17 @@ impl App {
         if let Some(key) = library_list(
             ui,
             "songs",
-            catalog,
+            ListContext {
+                catalog,
+                art: &mut self.art,
+                prefs: &mut self.settings.columns,
+                local: &self.listening.tracks,
+                now,
+                selected,
+            },
             &order,
             &[],
             style,
-            now,
-            selected,
             Some((sort, descending)),
             &mut events,
         ) {
@@ -2211,7 +2560,12 @@ impl App {
         let total = selected
             .as_ref()
             .map_or(catalog.albums.len(), |rows| rows.slots.len());
-        page_header(ui, title, &count(total, "album", "albums"), |_| ());
+        let cover_size = &mut self.settings.cover_size;
+        page_header(ui, title, &count(total, "album", "albums"), |ui| {
+            let options = CoverSize::ALL.map(|size| (size, size.label()));
+            let names = CoverSize::ALL.map(CoverSize::name);
+            theme::segmented_named(ui, "cover-size", cover_size, &options, &names);
+        });
         let mut reset = false;
         ui.horizontal_wrapped(|ui| {
             let current = self.settings.album_sort;
@@ -2224,40 +2578,58 @@ impl App {
                 AlbumSort::Random,
             ] {
                 let active = sort == current;
-                let label = if active && sort != AlbumSort::Random {
-                    let arrow = if sort.descending(self.settings.album_sort_reversed) {
-                        "↓"
-                    } else {
-                        "↑"
-                    };
-                    format!("{}  {arrow}", sort.label())
-                } else {
-                    sort.label().to_owned()
-                };
                 let help = match sort {
-                    AlbumSort::Artist | AlbumSort::Title => {
-                        "Click again to switch between A–Z and Z–A."
-                    }
-                    AlbumSort::Year => "Release year. Click again to reverse.",
-                    AlbumSort::Added => {
-                        "Latest upload date within the album. Click again to reverse."
-                    }
-                    AlbumSort::Rating => "iBroadcast album rating. Click again to reverse.",
-                    AlbumSort::Random => "Click to shuffle the order of albums.",
+                    AlbumSort::Artist => "Sort by album artist, with a heading per letter.",
+                    AlbumSort::Title => "Sort by title, with a heading per letter.",
+                    AlbumSort::Year => "Sort by release year, with a heading per year.",
+                    AlbumSort::Added => "Sort by the latest upload date within the album.",
+                    AlbumSort::Rating => "Sort by iBroadcast album rating.",
+                    AlbumSort::Random => "Show the albums in random order.",
                 };
-                if theme::chip(ui, &label, active)
+                if theme::chip(ui, sort.label(), active)
                     .on_hover_text(help)
                     .clicked()
+                    && !active
                 {
                     self.settings.album_sort = sort;
-                    self.settings.album_sort_reversed =
-                        active && sort != AlbumSort::Random && !self.settings.album_sort_reversed;
+                    self.settings.album_sort_reversed = false;
                     if sort == AlbumSort::Random {
                         catalog.reshuffle_albums();
                     }
                     reset = true;
                     ui.ctx().request_repaint();
                 }
+            }
+            ui.add_space(6.0);
+            let sort = self.settings.album_sort;
+            let descending = sort.descending(self.settings.album_sort_reversed);
+            let (icon, label) = match (sort, descending) {
+                (AlbumSort::Random, _) => (Icon::Shuffle, "Shuffle again"),
+                (AlbumSort::Artist | AlbumSort::Title, false) => (Icon::ArrowUp, "A to Z"),
+                (AlbumSort::Artist | AlbumSort::Title, true) => (Icon::ArrowDown, "Z to A"),
+                (AlbumSort::Year, false) => (Icon::ArrowUp, "Oldest first"),
+                (AlbumSort::Year, true) => (Icon::ArrowDown, "Newest first"),
+                (AlbumSort::Added, false) => (Icon::ArrowUp, "Oldest first"),
+                (AlbumSort::Added, true) => (Icon::ArrowDown, "Newest first"),
+                (AlbumSort::Rating, false) => (Icon::ArrowUp, "Lowest first"),
+                (AlbumSort::Rating, true) => (Icon::ArrowDown, "Highest first"),
+            };
+            let tip = if sort == AlbumSort::Random {
+                "Shuffle the albums again"
+            } else {
+                "Reverse the order"
+            };
+            if theme::pill(ui, Some(icon), label, false)
+                .on_hover_text(tip)
+                .clicked()
+            {
+                if sort == AlbumSort::Random {
+                    catalog.reshuffle_albums();
+                } else {
+                    self.settings.album_sort_reversed = !self.settings.album_sort_reversed;
+                }
+                reset = true;
+                ui.ctx().request_repaint();
             }
         });
         let sort = self.settings.album_sort;
@@ -2326,6 +2698,8 @@ impl App {
                     salt: "albums",
                     reset,
                     detail,
+                    sections: Some(sort),
+                    size: self.settings.cover_size,
                 },
                 catalog,
                 &mut self.art,
@@ -2422,15 +2796,22 @@ impl App {
             ArtistRole::Album => count(order.len(), "album artist", "album artists"),
             ArtistRole::Track => count(order.len(), "artist", "artists"),
         };
-        page_header_in(ui, header, title, &found, |_| ());
+        let cover_size = &mut self.settings.cover_size;
+        page_header_in(ui, header, title, &found, |ui| {
+            let options = CoverSize::ALL.map(|size| (size, size.label()));
+            let names = ["Small pictures", "Medium pictures", "Large pictures"];
+            theme::segmented_named(ui, "artist-size", cover_size, &options, &names);
+        });
         ui.add_space(14.0);
         if order.is_empty() {
             centered_message(ui, false, &format!("No {plural} found"), "");
             return;
         }
         let width = (ui.available_width() - 4.0).max(1.0);
-        let (columns, tile, gap) = grid_metrics(width, 172.0);
-        let row_height = tile + 55.0;
+        let min = self.settings.cover_size.min_width() * 0.9;
+        let metrics = grid::Metrics::fill(width, min, min * 1.6, 12.0, 52.0);
+        let (columns, tile, gap) = (metrics.columns, metrics.tile, metrics.gap);
+        let row_height = metrics.row_height;
         ui.scope(|ui| {
             ui.spacing_mut().item_spacing.y = gap;
             grid_scroll(ui, "artist-cards", reset).show_rows(
@@ -2601,12 +2982,17 @@ impl App {
             library_list(
                 ui,
                 "album",
-                catalog,
+                ListContext {
+                    catalog,
+                    art: &mut self.art,
+                    prefs: &mut self.settings.columns,
+                    local: &self.listening.tracks,
+                    now,
+                    selected,
+                },
                 rows,
                 sections,
                 style,
-                now,
-                selected,
                 None,
                 &mut events,
             );
@@ -2671,6 +3057,8 @@ impl App {
                 salt: "artist-albums",
                 reset: false,
                 detail: None,
+                sections: None,
+                size: self.settings.cover_size,
             },
             catalog,
             &mut self.art,
@@ -2756,7 +3144,7 @@ impl App {
             number: Number::Index,
             artist: true,
             album: true,
-            year: false,
+            year: true,
             removable: false,
         };
         let mut events = Vec::new();
@@ -2765,12 +3153,17 @@ impl App {
             library_list(
                 ui,
                 "playlist",
-                catalog,
+                ListContext {
+                    catalog,
+                    art: &mut self.art,
+                    prefs: &mut self.settings.columns,
+                    local: &self.listening.tracks,
+                    now,
+                    selected,
+                },
                 rows,
                 &[],
                 style,
-                now,
-                selected,
                 None,
                 &mut events,
             )
@@ -2823,7 +3216,9 @@ impl App {
             year: false,
             removable: true,
         };
-        header_row(ui, style, None);
+        header_row(ui, style, None, &mut self.settings.columns);
+        let prefs = self.settings.columns;
+        let local = &self.listening.tracks;
         ui.add_space(4.0);
         let mut events = Vec::new();
         let current = self.queue.current;
@@ -2850,6 +3245,9 @@ impl App {
                         playing,
                         selected: selected == Some(entry.track.id) && current != Some(row),
                         dim: current.is_some_and(|c| row < c),
+                        favourite: catalog
+                            .map_or(Favourite::No, |c| favourite_of(c, local, entry.track.id)),
+                        cover: None,
                     };
                     let album_name = catalog
                         .and_then(|c| c.album_of(&entry.track))
@@ -2860,6 +3258,7 @@ impl App {
                         &entry.track,
                         row + 1,
                         style,
+                        &prefs,
                         state,
                         album_name,
                         &mut events,
@@ -2874,6 +3273,7 @@ impl App {
                 RowEvent::Play(row) => actions.push(Action::QueueJump(row)),
                 RowEvent::Remove(row) => actions.push(Action::QueueRemove(row)),
                 RowEvent::Select(id) => self.selected = Some(id),
+                RowEvent::Star(id) => actions.push(Action::ToggleFavouriteTrack(id)),
                 RowEvent::Album(row) => {
                     if let Some(album) =
                         catalog.and_then(|c| c.album_of(&self.queue.items[row].track))
@@ -3003,6 +3403,8 @@ impl App {
                                     &mut self.art,
                                     album,
                                     playing_album,
+                                    1,
+                                    None,
                                     &mut tiles,
                                 );
                             }
@@ -3030,7 +3432,8 @@ impl App {
                         year: true,
                         removable: false,
                     };
-                    header_row(ui, style, None);
+                    header_row(ui, style, None, &mut self.settings.columns);
+                    let prefs = self.settings.columns;
                     ui.add_space(4.0);
                     ui.spacing_mut().item_spacing.y = 0.0;
                     for (row, &index) in results.tracks.iter().enumerate() {
@@ -3040,6 +3443,8 @@ impl App {
                             playing: now.1,
                             selected: selected == Some(track.id),
                             dim: false,
+                            favourite: favourite_of(catalog, &self.listening.tracks, track.id),
+                            cover: None,
                         };
                         let album_name = catalog.album_of(track).map(|album| album.name.as_str());
                         track_row(
@@ -3048,6 +3453,7 @@ impl App {
                             track,
                             row + 1,
                             style,
+                            &prefs,
                             state,
                             album_name,
                             &mut events,
@@ -3949,49 +4355,37 @@ fn artist_card(
             format!("{} · {subtitle}", artist.name),
         )
     });
+    // Round pictures without a card, so artists read differently from albums.
     let active = response.hovered() || response.has_focus();
     let painter = ui.painter();
-    painter.rect(
-        rect,
-        CornerRadius::same(10),
-        if active {
-            colors.surface_hi
-        } else {
-            colors.surface
-        },
-        Stroke::new(
-            1.0,
-            if active {
-                colors.accent_text
-            } else {
-                colors.muted.gamma_multiply(0.35)
-            },
-        ),
-        egui::StrokeKind::Inside,
-    );
-    let pad = 12.0;
+    if active {
+        painter.rect_filled(rect, CornerRadius::same(14), colors.surface);
+    }
+    let pad = 8.0;
     let width = (rect.width() - 2.0 * pad).max(1.0);
     let image = Rect::from_min_size(rect.min + vec2(pad, pad), Vec2::splat(width));
-    artist_picture(painter, image, texture, &artist.name, 8);
-    let mut title = egui::text::LayoutJob::simple_singleline(
-        artist.name.clone(),
-        strong(Size::LEAD),
+    let radius = (width / 2.0).min(255.0) as u8;
+    artist_picture(painter, image, texture, &artist.name, radius);
+    let name = theme::line(
+        painter,
+        &artist.name,
+        strong(Size::BODY),
         colors.text,
+        width,
     );
-    title.wrap = egui::text::TextWrapping::truncate_at_width(width);
-    let name = painter.layout_job(title);
     painter.galley(
-        pos2(rect.center().x - name.size().x / 2.0, image.bottom() + 13.0),
+        pos2(rect.center().x - name.size().x / 2.0, image.bottom() + 9.0),
         name,
         colors.text,
     );
     painter.text(
-        pos2(rect.center().x, image.bottom() + 36.0),
+        pos2(rect.center().x, image.bottom() + 29.0),
         Align2::CENTER_TOP,
         subtitle,
         regular(Size::SMALL),
         colors.muted,
     );
+    theme::focus_ring(ui, &response, rect, CornerRadius::same(14));
     response
         .on_hover_text(format!("{} · {albums} · {songs}", artist.name))
         .on_hover_cursor(CursorIcon::PointingHand)
