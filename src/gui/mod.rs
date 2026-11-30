@@ -444,7 +444,9 @@ pub struct App {
     search_draft: String,
     search: Option<(String, Arc<SearchResults>)>,
     search_focus: bool,
-    search_all_albums: bool,
+    search_tab: views::SearchTab,
+    /// How many songs the search Songs tab draws so far.
+    search_shown: usize,
     song_sort: (SongSort, bool),
     selected: Option<u64>,
     art: Artwork,
@@ -528,7 +530,8 @@ impl App {
             search_draft: String::new(),
             search: None,
             search_focus: false,
-            search_all_albums: false,
+            search_tab: views::SearchTab::All,
+            search_shown: catalog::SEARCH_SONGS,
             song_sort: (SongSort::Artist, false),
             selected: None,
             art: Artwork::new(cc.egui_ctx.clone()),
@@ -599,6 +602,11 @@ impl App {
         }
         self.catalog = Some(Catalog::with_ignore_the(library, self.settings.ignore_the));
         self.stage = Stage::Ready;
+        // For previews of the search page.
+        if let Ok(query) = std::env::var("TAGCAST_PLAYER_FIXTURE_QUERY") {
+            self.query = query;
+            self.page = Page::Search;
+        }
         true
     }
 
