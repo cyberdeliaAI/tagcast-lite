@@ -135,6 +135,8 @@ impl Size {
     pub const TITLE: f32 = 26.0;
     /// One-off large figures, such as the sign-in code.
     pub const DISPLAY: f32 = 32.0;
+    /// The name at the top of an album, playlist or artist page.
+    pub const HERO: f32 = 40.0;
     /// Inter's ascent as a share of the font size, for setting two sizes on one baseline.
     pub const ASCENT: f32 = 0.97;
 }

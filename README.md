@@ -105,7 +105,11 @@ locally saved favourites, queue and listening history.
   to reshuffle.
 - **Albums:** click a cover to open it. Hover a cover and click its
   play button to play it right away.
-  Click a genre on the album page to browse the albums in that genre.
+  Click a genre on the album page to browse the albums in that genre. Beside
+  the songs, a Details card lists the release year, an edition note all songs
+  share (such as "2010 Remaster"), the file format, length, upload date and
+  rating, with more albums by the same artist below it. On a narrow window
+  they move under the songs.
   Multi-disc sets have one cover and a
   section for each disc. Play follows disc and track order. Lite uses combined
   sets returned by iBroadcast and can group matching separate discs locally.
