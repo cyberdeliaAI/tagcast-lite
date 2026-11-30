@@ -265,6 +265,8 @@ pub enum Icon {
     Back,
     ChevronDown,
     Fullscreen,
+    /// A window with a side column, for showing or hiding the sidebar.
+    Sidebar,
     ArrowUp,
     ArrowDown,
     Note,
@@ -522,6 +524,14 @@ pub fn paint_icon(painter: &egui::Painter, rect: Rect, icon: Icon, color: Color3
                 vec![p(-7.0, -3.5), p(0.0, 3.5), p(7.0, -3.5)],
                 Stroke::new(2.0 * s, color),
             ));
+        }
+        Icon::Sidebar => {
+            let outline = Rect::from_min_max(p(-8.0, -6.5), p(8.0, 6.5));
+            painter.rect_stroke(outline, 2.5 * s, stroke, StrokeKind::Middle);
+            painter.line_segment([p(-3.0, -6.5), p(-3.0, 6.5)], stroke);
+            for y in [-3.0, -0.5, 2.0] {
+                painter.line_segment([p(-6.3, y), p(-4.7, y)], Stroke::new(1.2 * s, color));
+            }
         }
         Icon::Fullscreen => {
             for (x, y) in [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)] {
@@ -1094,6 +1104,74 @@ pub fn segmented_named<T: Copy + PartialEq>(
         response.on_hover_cursor(egui::CursorIcon::PointingHand);
     }
     changed
+}
+
+/// A search box: a magnifier, the text centred on the line, and a clear
+/// button once there is text. Returns the text field's response; it reports
+/// a change when the text is cleared too.
+pub fn search_field(
+    ui: &mut Ui,
+    text: &mut String,
+    hint: &str,
+    salt: &str,
+    width: f32,
+) -> Response {
+    let colors = colors(ui.ctx());
+    let (rect, _) = ui.allocate_exact_size(vec2(width.max(120.0), 34.0), Sense::hover());
+    let id = ui.make_persistent_id(salt);
+    let focused = ui.memory(|memory| memory.has_focus(id));
+    let edge = if focused {
+        Stroke::new(1.5, colors.accent_text)
+    } else {
+        Stroke::new(1.0, colors.line)
+    };
+    ui.painter().rect(
+        rect,
+        CornerRadius::same(8),
+        colors.surface,
+        edge,
+        StrokeKind::Inside,
+    );
+    let icon = Rect::from_center_size(pos2(rect.left() + 18.0, rect.center().y), Vec2::splat(15.0));
+    paint_icon(ui.painter(), icon, Icon::Search, colors.muted);
+    let clear = if text.is_empty() { 0.0 } else { 30.0 };
+    let field = Rect::from_min_max(
+        pos2(rect.left() + 32.0, rect.top()),
+        pos2(rect.right() - 8.0 - clear, rect.bottom()),
+    );
+    let mut child = ui.new_child(
+        egui::UiBuilder::new()
+            .id_salt((salt, "field"))
+            .max_rect(field)
+            .layout(egui::Layout::left_to_right(egui::Align::Center)),
+    );
+    let mut response = child.add(
+        egui::TextEdit::singleline(text)
+            .id(id)
+            .frame(egui::Frame::NONE)
+            .hint_text(egui::RichText::new(hint).color(colors.faint))
+            .font(regular(Size::BODY))
+            .margin(Margin::symmetric(0, 4))
+            .align(egui::Align2::LEFT_CENTER)
+            .desired_width(field.width())
+            .char_limit(200),
+    );
+    if clear > 0.0 {
+        let button = Rect::from_center_size(
+            pos2(rect.right() - 6.0 - clear / 2.0, rect.center().y),
+            Vec2::splat(24.0),
+        );
+        let mut side = ui.new_child(
+            egui::UiBuilder::new()
+                .id_salt((salt, "clear"))
+                .max_rect(button),
+        );
+        if icon_button(&mut side, Icon::Close, 24.0, colors.muted, "Clear search").clicked() {
+            text.clear();
+            response.mark_changed();
+        }
+    }
+    response
 }
 
 /// A keyboard key, as shown in the shortcut list.

@@ -92,7 +92,7 @@ locally saved favourites, queue and listening history.
 
 - **Sidebar:** Library (Songs, Albums, Artists) and Listen (Favourites, Recently played,
   Browse) stay in place while the playlists scroll. Drag the sidebar's edge to make room for
-  long playlist names. Browse by genre, tag or year. Search finds artists, albums, songs and
+  long playlist names, or hide it with the sidebar button at its top (⌥⌘S). Browse by genre, tag or year. Search finds artists, albums, songs and
   playlists as you type; ⌘K jumps to it.
 - **Search:** the All tab shows the top result, the best four songs, the
   artists with their roles, a row of albums and matching playlists; Show all
@@ -149,7 +149,9 @@ locally saved favourites, queue and listening history.
 - **Listening:** the queue is restored per account and waits for Play. The
   player records tracks locally after ten seconds of output. Mark local album
   favourites on the album page and local song favourites in the player bar.
-- **Now playing:** click the cover in the player bar, or press ⌘L, for a
+- **Toolbar:** Back sits at the top of the page, level with the window buttons
+  on macOS. While a song plays, the button beside it opens Now playing.
+- **Now playing:** click the cover in the player bar or the toolbar button, or press ⌘L, for a
   large cover on a colour taken from it, the song's details and a panel with
   lyrics or the next three songs. Esc, the cover or **Back to library** closes it.
 - **Quality:** 128 kbps is the default. With Premium, the format pill and
@@ -212,6 +214,7 @@ writable installation folder. Source checkouts can use Git to update.
 | ⌘K or ⌘F | Search |
 | ⌘U | Show or hide Up next |
 | ⌘L | Open or close Now playing |
+| ⌥⌘S | Show or hide the sidebar |
 | ⌘, | Open Settings from the library |
 | Esc | Close menus and Up next, clear the search or go back |
 | ⌘R | Reload the library |
