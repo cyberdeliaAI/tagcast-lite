@@ -1675,7 +1675,7 @@ mod tests {
         assert!(rings.is_empty());
         for button in buttons {
             button.request_focus();
-            assert_eq!(draw().1, [button.rect]);
+            assert_eq!(draw().1, [button.rect.expand(theme::FOCUS_OFFSET)]);
         }
     }
 

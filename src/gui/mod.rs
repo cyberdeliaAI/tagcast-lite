@@ -1253,6 +1253,7 @@ impl App {
     fn keyboard(&mut self, ctx: &egui::Context) -> Vec<Action> {
         let mut actions = Vec::new();
         let typing = ctx.egui_wants_keyboard_input();
+        let focused = ctx.memory(|memory| memory.focused().is_some());
         ctx.input_mut(|input| {
             let command = egui::Modifiers::COMMAND;
             if input.consume_key(egui::Modifiers::COMMAND | egui::Modifiers::SHIFT, Key::M) {
@@ -1276,7 +1277,9 @@ impl App {
             if typing {
                 return;
             }
-            if input.consume_key(egui::Modifiers::NONE, Key::Space) {
+            // With a control focused from the keyboard, Space presses it and
+            // the plain arrows move focus; otherwise they play and seek.
+            if !focused && input.consume_key(egui::Modifiers::NONE, Key::Space) {
                 actions.push(Action::TogglePlay);
             }
             if input.consume_key(command, Key::ArrowRight) {
@@ -1286,10 +1289,10 @@ impl App {
                 actions.push(Action::Previous);
             }
             let position = self.position();
-            if input.consume_key(egui::Modifiers::NONE, Key::ArrowRight) {
+            if !focused && input.consume_key(egui::Modifiers::NONE, Key::ArrowRight) {
                 actions.push(Action::Seek(position + 10.0));
             }
-            if input.consume_key(egui::Modifiers::NONE, Key::ArrowLeft) {
+            if !focused && input.consume_key(egui::Modifiers::NONE, Key::ArrowLeft) {
                 actions.push(Action::Seek((position - 10.0).max(0.0)));
             }
             if input.consume_key(command, Key::ArrowUp) {
