@@ -69,6 +69,17 @@ pub struct Snapshot {
     pub gapless_transition: bool,
 }
 
+/// The names of the audio outputs the system offers, for choosing one.
+pub fn output_devices() -> Vec<String> {
+    let host = cpal::default_host();
+    let mut names: Vec<String> = host
+        .output_devices()
+        .map(|devices| devices.filter_map(|device| device.name().ok()).collect())
+        .unwrap_or_default();
+    names.dedup();
+    names
+}
+
 #[derive(Clone)]
 pub struct Output {
     state: Arc<Mutex<OutputState>>,
@@ -366,9 +377,22 @@ impl Output {
     }
 
     pub fn device() -> std::result::Result<(Self, Stream), Box<dyn std::error::Error>> {
+        Self::device_named(None)
+    }
+
+    /// Opens the output called `name`, or the system default when `name` is
+    /// `None` or that output is gone.
+    pub fn device_named(
+        name: Option<&str>,
+    ) -> std::result::Result<(Self, Stream), Box<dyn std::error::Error>> {
         let host = cpal::default_host();
-        let device = host
-            .default_output_device()
+        let chosen = name.and_then(|name| {
+            host.output_devices()
+                .ok()?
+                .find(|device| device.name().ok().as_deref() == Some(name))
+        });
+        let device = chosen
+            .or_else(|| host.default_output_device())
             .ok_or("No default audio output")?;
         let supported = device.default_output_config()?;
         let mut output = Self::new(supported.sample_rate().0);

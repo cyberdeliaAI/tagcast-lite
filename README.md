@@ -166,16 +166,20 @@ to follow playback again.
 Click the gear at the bottom of the sidebar to open Settings. Your account button
 next to it opens Account, Settings and Sign out.
 Under **Playback** you can choose the streaming quality, turn gapless playback
-on or off, turn on lyrics or the visualiser for Now playing, and reconnect your
-audio output. Open **Account** to see your plan
+on or off, turn on lyrics or the visualiser for Now playing, and pick the audio
+output: the system default or a specific device. **Reconnect** opens it again,
+for example after plugging in headphones. Open **Account** to see your plan
 and library counts, reload the library with **Reload**, or **Sign out**.
 
 Choose **Appearance** to switch between Dark, Light and System and pick a colour
-theme. The original Lite style, Tagcast's six built-in palettes, and the eleven
-themes from the Tagcast theme pack are included. Choose **Duplicate** to make
-your own copy. Edit and preview its Light and Dark colours independently,
-then choose **Save and apply**. Theme settings are
-stored locally. See the [theme attributions](assets/themes/ATTRIBUTION.txt).
+theme from the preview tiles. Every theme has a light and a dark version; Mode
+picks which one shows. The original Lite style, Tagcast's six built-in palettes,
+and the eleven themes from the Tagcast theme pack are included. Choose
+**Duplicate** to make your own copy. The editor groups Surfaces and Text &
+accent, shows each colour's hex value to type or copy, and warns when text has
+less than 4.5:1 contrast. Edit the light and dark versions, then choose **Save
+and apply**. **Copy as JSON** and **Import…** share themes as text. Theme
+settings are stored locally. See the [theme attributions](assets/themes/ATTRIBUTION.txt).
 
 Click the mini player icon beside the queue in the player bar for a compact window with
 cover art, track title, artist and playback controls. Click **Return to library** or press

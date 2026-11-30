@@ -701,6 +701,14 @@ pub const FOCUS_OFFSET: f32 = 2.0;
 
 /// A 2-point ring in the link colour, 2 points outside the control, so
 /// keyboard focus stays distinct from its fill and selection.
+/// Scrolls a control into view when keyboard focus reaches it. Call it
+/// right after the control's response, before skipping hidden controls.
+pub(super) fn follow_focus(response: &Response) {
+    if response.gained_focus() {
+        response.scroll_to_me(None);
+    }
+}
+
 pub(super) fn focus_ring(ui: &Ui, response: &Response, rect: Rect, radius: CornerRadius) {
     if response.has_focus() && response.enabled() {
         let grow = FOCUS_OFFSET as u8;
@@ -736,6 +744,7 @@ pub(super) fn focus_ring_inside(ui: &Ui, response: &Response, rect: Rect, radius
 pub fn icon_button(ui: &mut Ui, icon: Icon, size: f32, color: Color32, tip: &str) -> Response {
     let colors = colors(ui.ctx());
     let (rect, response) = ui.allocate_exact_size(Vec2::splat(size), Sense::click());
+    follow_focus(&response);
     if !tip.is_empty() {
         response
             .widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), tip));
@@ -779,6 +788,7 @@ pub fn chip(ui: &mut Ui, text: &str, selected: bool) -> Response {
         .layout_no_wrap(text.to_owned(), regular(Size::BODY), ink);
     let size = vec2((galley.size().x + 28.0).max(64.0), 32.0);
     let (rect, response) = ui.allocate_exact_size(size, Sense::click());
+    follow_focus(&response);
     let enabled = ui.is_enabled();
     response
         .widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, enabled, selected, text));
@@ -820,6 +830,7 @@ pub fn tag(ui: &mut Ui, text: &str) -> Response {
     );
     let size = vec2(galley.size().x + 22.0, 26.0);
     let (rect, response) = ui.allocate_exact_size(size, Sense::click());
+    follow_focus(&response);
     let enabled = ui.is_enabled();
     response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Link, enabled, text));
     if ui.is_rect_visible(rect) {
@@ -865,6 +876,7 @@ pub fn pill(ui: &mut Ui, icon: Option<Icon>, text: &str, primary: bool) -> Respo
     let icon_w = if icon.is_some() { 20.0 } else { 0.0 };
     let size = vec2(galley.size().x + icon_w + 30.0, PILL_HEIGHT);
     let (rect, response) = ui.allocate_exact_size(size, Sense::click());
+    follow_focus(&response);
     let enabled = ui.is_enabled();
     response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, text));
     focus_ring(
@@ -936,6 +948,7 @@ pub fn button(ui: &mut Ui, text: &str, tone: Tone) -> Response {
         .layout_no_wrap(text.to_owned(), strong(Size::BODY), ink);
     let size = vec2(galley.size().x + 26.0, 28.0);
     let (rect, response) = ui.allocate_exact_size(size, Sense::click());
+    follow_focus(&response);
     response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, text));
     if ui.is_rect_visible(rect) {
         let hovered = enabled && response.hovered();
@@ -980,6 +993,7 @@ pub fn button(ui: &mut Ui, text: &str, tone: Tone) -> Response {
 pub fn toggle(ui: &mut Ui, on: &mut bool, label: &str) -> Response {
     let colors = colors(ui.ctx());
     let (rect, mut response) = ui.allocate_exact_size(vec2(38.0, 22.0), Sense::click());
+    follow_focus(&response);
     if response.clicked() {
         *on = !*on;
         response.mark_changed();
@@ -1049,6 +1063,7 @@ pub fn segmented_named<T: Copy + PartialEq>(
         x += width;
         let selected = *value == *option;
         let mut response = ui.interact(cell, ui.scope_id().with((salt, *text)), Sense::click());
+        follow_focus(&response);
         let name = names.get(index).copied().unwrap_or(text);
         if names.get(index).is_some() {
             response = response.on_hover_text(name);

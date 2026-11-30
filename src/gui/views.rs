@@ -388,6 +388,7 @@ fn track_row(
 ) {
     let colors = theme::colors(ui.ctx());
     let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), ROW), Sense::click());
+    theme::follow_focus(&response);
     let enabled = ui.is_enabled();
     response.widget_info(|| {
         let name = if style.artist && !track.artist.is_empty() {
@@ -947,6 +948,7 @@ fn album_tile(
     let album = &catalog.albums[album_index];
     let id = ui.scope_id().with(("album-tile", album.id));
     let response = ui.interact(rect, id, Sense::click());
+    theme::follow_focus(&response);
     let enabled = ui.is_enabled();
     response.widget_info(|| {
         let name = if album.artist.is_empty() {
@@ -5116,6 +5118,7 @@ fn nav_item_with(
 ) -> egui::Response {
     let colors = theme::colors(ui.ctx());
     let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), 32.0), Sense::click());
+    theme::follow_focus(&response);
     let enabled = ui.is_enabled();
     response
         .widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, enabled, selected, label));
