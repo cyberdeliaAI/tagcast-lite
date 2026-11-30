@@ -6,7 +6,12 @@ use eframe::egui::{
     self, Align, Align2, Color32, CornerRadius, CursorIcon, Id, Layout, Rangef, Rect, RichText,
     Sense, Stroke, Ui, UiBuilder, Vec2, pos2, vec2,
 };
-use tagcast_player::{APP_NAME, Failure, account::Track, audio::Phase, transport::Route};
+use tagcast_player::{
+    APP_NAME, Failure,
+    account::Track,
+    audio::Phase,
+    transport::{Quality, Route},
+};
 
 use super::Collection;
 use super::{
@@ -1136,8 +1141,57 @@ impl App {
             });
         });
         ui.add_space(14.0);
+        self.search_field(ui, actions);
+        ui.add_space(12.0);
 
-        // Search
+        let footer_height = 50.0
+            + if self.audio_error.is_some() {
+                22.0
+            } else {
+                0.0
+            };
+        let bottom = ui.max_rect().bottom();
+        let room = (bottom - footer_height - ui.cursor().top() - 6.0).max(0.0);
+        // Library and Listen stay put while the playlists scroll, unless the
+        // window is too short to leave the playlists some room.
+        let step = 32.0 + ui.spacing().item_spacing.y;
+        let groups = 6.0 * step + 3.0 * SECTION_LABEL + 2.0 * GROUP_GAP;
+        if room - groups >= 3.0 * step {
+            self.nav_groups(ui, actions);
+            ui.add_space(GROUP_GAP);
+            section_label(ui, "PLAYLISTS");
+            let height = (bottom - footer_height - ui.cursor().top() - 6.0).max(0.0);
+            egui::ScrollArea::vertical()
+                .id_salt("playlist-navigation")
+                .auto_shrink([false, false])
+                .max_height(height)
+                .min_scrolled_height(height)
+                .show(ui, |ui| self.playlist_nav(ui, actions));
+        } else {
+            egui::ScrollArea::vertical()
+                .id_salt("library-navigation")
+                .auto_shrink([false, false])
+                .max_height(room)
+                .min_scrolled_height(room)
+                .show(ui, |ui| {
+                    self.nav_groups(ui, actions);
+                    ui.add_space(GROUP_GAP);
+                    section_label(ui, "PLAYLISTS");
+                    self.playlist_nav(ui, actions);
+                });
+        }
+        let max = ui.max_rect();
+        let footer = Rect::from_min_max(
+            pos2(max.left(), bottom - footer_height),
+            pos2(max.right(), bottom),
+        );
+        ui.scope_builder(UiBuilder::new().max_rect(footer), |ui| {
+            self.sidebar_footer(ui, actions)
+        });
+    }
+
+    fn search_field(&mut self, ui: &mut Ui, actions: &mut Vec<Action>) {
+        let colors = theme::colors(ui.ctx());
         let search_frame = egui::Frame::new()
             .fill(colors.surface)
             .corner_radius(8)
@@ -1154,17 +1208,46 @@ impl App {
                 } else {
                     &mut self.search_draft
                 };
-                let clear_width = if text.is_empty() { 0.0 } else { 30.0 };
+                let id = Id::unique("sidebar-search");
+                let focused = ui.memory(|memory| memory.has_focus(id));
+                let hint = text.is_empty() && !focused;
+                let shortcut = hint.then(|| {
+                    let keys = if cfg!(target_os = "macos") {
+                        "⌘K"
+                    } else {
+                        "Ctrl K"
+                    };
+                    ui.painter()
+                        .layout_no_wrap(keys.to_owned(), regular(Size::MICRO), colors.faint)
+                });
+                let right = match &shortcut {
+                    _ if !text.is_empty() => 30.0,
+                    Some(galley) => galley.size().x + 10.0 + ui.spacing().item_spacing.x,
+                    None => 0.0,
+                };
                 let edit = egui::TextEdit::singleline(text)
+                    .id(id)
                     .hint_text(RichText::new("Search").color(colors.faint))
                     .frame(egui::Frame::NONE)
                     .margin(egui::Margin::symmetric(2, 6))
                     .align(Align2::LEFT_CENTER)
-                    .desired_width(ui.available_width() - clear_width);
+                    .desired_width(ui.available_width() - right);
                 let response = ui.add(edit);
                 if self.search_focus {
                     response.request_focus();
                     self.search_focus = false;
+                }
+                if let Some(galley) = shortcut {
+                    let size = galley.size() + vec2(10.0, 4.0);
+                    let (cap, _) = ui.allocate_exact_size(size, Sense::hover());
+                    ui.painter().rect_stroke(
+                        cap,
+                        CornerRadius::same(4),
+                        Stroke::new(1.0, colors.line),
+                        egui::StrokeKind::Inside,
+                    );
+                    ui.painter()
+                        .galley(cap.center() - galley.size() / 2.0, galley, colors.faint);
                 }
                 let shown = if searching {
                     &self.query
@@ -1194,11 +1277,14 @@ impl App {
                 }
             });
         });
-        ui.add_space(14.0);
+    }
 
+    /// The Library and Listen groups.
+    fn nav_groups(&self, ui: &mut Ui, actions: &mut Vec<Action>) {
         let catalog = self.catalog.as_ref();
-        let page = self.page.clone();
-        let items = [
+        let page = &self.page;
+        let role = self.artist_role();
+        let library = [
             (
                 Icon::Note,
                 "Songs",
@@ -1213,17 +1299,12 @@ impl App {
             ),
             (
                 Icon::Artist,
-                ArtistRole::Album.label(),
-                Page::Artists(ArtistRole::Album),
-                catalog.map(|c| c.artist_count(ArtistRole::Album)),
+                "Artists",
+                Page::Artists(role),
+                catalog.map(|c| c.artist_count(role)),
             ),
-            (
-                Icon::Microphone,
-                ArtistRole::Track.label(),
-                Page::Artists(ArtistRole::Track),
-                catalog.map(|c| c.artist_count(ArtistRole::Track)),
-            ),
-            (Icon::Grid, "Browse", Page::Browse, None),
+        ];
+        let listen = [
             (
                 Icon::Star(false),
                 "Favourites",
@@ -1236,68 +1317,55 @@ impl App {
                 Page::Collection(Collection::Recent),
                 None,
             ),
-            (
-                Icon::Queue,
-                "Queue",
-                Page::Queue,
-                Some(self.queue.len()).filter(|n| *n > 0),
-            ),
+            (Icon::Grid, "Browse", Page::Browse, None),
         ];
+        for (title, items) in [("LIBRARY", library), ("LISTEN", listen)] {
+            if title == "LISTEN" {
+                ui.add_space(GROUP_GAP);
+            }
+            section_label(ui, title);
+            for (icon, label, target, n) in items {
+                let selected = *page == target
+                    || matches!(
+                        (page, &target),
+                        (Page::Album(_), Page::Albums)
+                            | (Page::BrowseAlbums(_), Page::Browse)
+                            | (Page::Artists(_) | Page::Artist(..), Page::Artists(_))
+                    );
+                if nav_item(ui, Some(icon), label, n, selected).clicked() {
+                    actions.push(Action::Show(target));
+                }
+            }
+        }
+    }
 
-        let footer_height = 37.0
-            + if self.audio_error.is_some() {
-                20.0
-            } else {
-                0.0
-            };
-        let bottom = ui.max_rect().bottom();
-        let height = (bottom - footer_height - ui.cursor().top() - 8.0).max(0.0);
-        egui::ScrollArea::vertical()
-            .id_salt("library-navigation")
-            .auto_shrink([false, false])
-            .max_height(height)
-            .min_scrolled_height(height)
-            .show(ui, |ui| {
-                section_label(ui, "LIBRARY");
-                for (icon, label, target, n) in items {
-                    let selected = page == target
-                        || matches!((&page, &target),
-                            (Page::Album(_), Page::Albums) | (Page::BrowseAlbums(_), Page::Browse))
-                        || matches!((&page, &target),
-                            (Page::Artist(role, _), Page::Artists(target_role)) if role == target_role);
-                    if nav_item(ui, Some(icon), label, n, selected).clicked() {
-                        actions.push(Action::Show(target));
-                    }
-                }
-                ui.add_space(14.0);
-                section_label(ui, "PLAYLISTS");
-                if let Some(catalog) = catalog {
-                    if catalog.library.playlists.is_empty() {
-                        ui.label(RichText::new("  No playlists").color(colors.faint));
-                    } else {
-                        ui.spacing_mut().item_spacing.y = 1.0;
-                        for (index, playlist) in catalog.library.playlists.iter().enumerate() {
-                            let selected = page == Page::Playlist(index);
-                            let icon = if playlist.folder {
-                                Icon::Folder
-                            } else {
-                                Icon::Playlist
-                            };
-                            if nav_item(ui, Some(icon), &playlist.title, None, selected).clicked() {
-                                actions.push(Action::Show(Page::Playlist(index)));
-                            }
-                        }
-                    }
-                }
+    fn playlist_nav(&mut self, ui: &mut Ui, actions: &mut Vec<Action>) {
+        let colors = theme::colors(ui.ctx());
+        let Some(catalog) = self.catalog.as_ref() else {
+            return;
+        };
+        if catalog.library.playlists.is_empty() {
+            ui.horizontal(|ui| {
+                ui.add_space(10.0);
+                ui.label(
+                    RichText::new("No playlists")
+                        .font(regular(Size::SMALL))
+                        .color(colors.faint),
+                );
             });
-        let max = ui.max_rect();
-        let footer = Rect::from_min_max(
-            pos2(max.left(), bottom - footer_height),
-            pos2(max.right(), bottom),
-        );
-        ui.scope_builder(UiBuilder::new().max_rect(footer), |ui| {
-            self.sidebar_footer(ui, actions)
-        });
+            return;
+        }
+        ui.spacing_mut().item_spacing.y = 1.0;
+        for (index, playlist) in catalog.library.playlists.iter().enumerate() {
+            let selected = self.page == Page::Playlist(index);
+            let art = &mut self.art;
+            let response = nav_item_with(ui, 34.0, &playlist.title, None, selected, |ui, rect| {
+                playlist_thumb(ui, rect, playlist, art, catalog)
+            });
+            if response.on_hover_text(&playlist.title).clicked() {
+                actions.push(Action::Show(Page::Playlist(index)));
+            }
+        }
     }
 
     fn sidebar_footer(&mut self, ui: &mut Ui, actions: &mut Vec<Action>) {
@@ -1307,8 +1375,7 @@ impl App {
             ui.max_rect().top(),
             Stroke::new(1.0, colors.line),
         );
-        ui.add_space(8.0);
-        let premium = self.catalog.as_ref().is_some_and(|c| c.library.premium);
+        ui.add_space(6.0);
         if let Some(error) = &self.audio_error {
             ui.scope(|ui| {
                 ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Truncate);
@@ -1321,65 +1388,125 @@ impl App {
             });
         }
         ui.horizontal(|ui| {
-            ui.set_min_height(28.0);
-            ui.spacing_mut().item_spacing.x = 5.0;
-            self.show_ibroadcast_badge(ui, 92.0);
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                let tip = if self.updates.available().is_some() {
-                    "Update available · Open Settings"
-                } else if cfg!(target_os = "macos") {
-                    "Settings (⌘,)"
-                } else {
-                    "Settings (Ctrl+,)"
-                };
-                let settings = theme::icon_button(ui, Icon::Settings, 28.0, colors.muted, tip);
-                settings.widget_info(|| {
-                    egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), "Settings")
-                });
-                let update_available = self.updates.available().is_some();
-                if update_available {
-                    ui.painter().circle_filled(
-                        settings.rect.right_top() + vec2(-4.0, 4.0),
-                        3.0,
-                        colors.accent_text,
-                    );
+            ui.spacing_mut().item_spacing.x = 4.0;
+            let width = (ui.available_width() - 36.0).max(80.0);
+            let account = self.account_button(ui, width);
+            egui::Popup::menu(&account).show(|ui| {
+                ui.set_min_width(190.0);
+                ui.add_space(2.0);
+                self.show_ibroadcast_badge(ui, 120.0);
+                ui.add_space(6.0);
+                if ui.button("Account…").clicked() {
+                    actions.push(Action::OpenAccount);
+                    ui.close();
                 }
-                if settings.clicked() {
-                    actions.push(if update_available {
-                        Action::OpenUpdates
-                    } else {
-                        Action::OpenSettings
-                    });
+                if ui.button("Settings…").clicked() {
+                    actions.push(Action::OpenSettings);
+                    ui.close();
                 }
-                if self.loading.is_some() {
-                    ui.label(
-                        RichText::new("Updating")
-                            .font(regular(Size::SMALL))
-                            .color(colors.muted),
-                    );
-                    ui.add(egui::Spinner::new().size(12.0).color(colors.accent_text));
-                } else if self.catalog.is_some() {
-                    let (plan, text, fill, border) = if premium {
-                        (
-                            "Premium",
-                            colors.accent_text,
-                            colors.accent.gamma_multiply(0.18),
-                            colors.accent_text.gamma_multiply(0.45),
-                        )
-                    } else {
-                        ("Free", colors.muted, colors.surface, colors.line)
-                    };
-                    egui::Frame::new()
-                        .fill(fill)
-                        .stroke(Stroke::new(1.0, border))
-                        .corner_radius(10)
-                        .inner_margin(egui::Margin::symmetric(8, 2))
-                        .show(ui, |ui| {
-                            ui.label(RichText::new(plan).font(strong(Size::SMALL)).color(text));
-                        });
+                ui.separator();
+                if ui.button("Sign out…").clicked() {
+                    actions.push(Action::AskSignOut);
+                    ui.close();
                 }
             });
+            let update_available = self.updates.available().is_some();
+            let tip = if update_available {
+                "Update available · Open Settings"
+            } else if cfg!(target_os = "macos") {
+                "Settings (⌘,)"
+            } else {
+                "Settings (Ctrl+,)"
+            };
+            let settings = theme::icon_button(ui, Icon::Settings, 30.0, colors.muted, tip);
+            settings.widget_info(|| {
+                egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), "Settings")
+            });
+            if update_available {
+                ui.painter().circle_filled(
+                    settings.rect.right_top() + vec2(-5.0, 5.0),
+                    3.0,
+                    colors.accent_text,
+                );
+            }
+            if settings.clicked() {
+                actions.push(if update_available {
+                    Action::OpenUpdates
+                } else {
+                    Action::OpenSettings
+                });
+            }
         });
+    }
+
+    /// The signed-in account: an initial, the username and the plan. It opens the account menu.
+    fn account_button(&self, ui: &mut Ui, width: f32) -> egui::Response {
+        let colors = theme::colors(ui.ctx());
+        let library = self.catalog.as_ref().map(|c| &c.library);
+        let name = library
+            .map(|l| l.username.as_str())
+            .filter(|n| !n.is_empty())
+            .unwrap_or("iBroadcast");
+        let plan = if self.loading.is_some() {
+            "Updating library…"
+        } else {
+            match library.map(|l| l.premium) {
+                Some(true) => "iBroadcast Premium",
+                Some(false) => "iBroadcast Free",
+                None => "Signed in",
+            }
+        };
+        let (rect, response) = ui.allocate_exact_size(vec2(width, 40.0), Sense::click());
+        let label = format!("Account: {name}, {plan}");
+        let enabled = ui.is_enabled();
+        response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, &label));
+        if ui.is_rect_visible(rect) {
+            let painter = ui.painter();
+            if response.hovered()
+                || egui::Popup::is_id_open(ui.ctx(), egui::Popup::default_response_id(&response))
+            {
+                painter.rect_filled(rect, CornerRadius::same(8), colors.surface);
+            }
+            let avatar = Rect::from_center_size(
+                pos2(rect.left() + 20.0, rect.center().y),
+                Vec2::splat(30.0),
+            );
+            painter.circle_filled(avatar.center(), 15.0, colors.accent);
+            let initial = name
+                .chars()
+                .next()
+                .map(|c| c.to_uppercase().to_string())
+                .unwrap_or_default();
+            painter.text(
+                avatar.center(),
+                Align2::CENTER_CENTER,
+                initial,
+                strong(Size::BODY),
+                colors.on_accent,
+            );
+            let x = avatar.right() + 10.0;
+            let text_width = rect.right() - x - 6.0;
+            clipped(
+                painter,
+                pos2(x, rect.top() + 3.0),
+                name,
+                strong(Size::BODY),
+                colors.text,
+                text_width,
+            );
+            clipped(
+                painter,
+                pos2(x, rect.top() + 21.0),
+                plan,
+                regular(Size::SMALL),
+                colors.muted,
+                text_width,
+            );
+            theme::focus_ring(ui, &response, rect, CornerRadius::same(8));
+        }
+        response
+            .on_hover_text("Account, settings and sign out")
+            .on_hover_cursor(CursorIcon::PointingHand)
     }
 
     // ---- pages ------------------------------------------------------------
@@ -1564,67 +1691,365 @@ impl App {
     }
 
     pub(super) fn queue_preview(&mut self, ui: &mut Ui, actions: &mut Vec<Action>) {
-        let mut resumed = false;
+        let colors = theme::colors(ui.ctx());
         ui.horizontal(|ui| {
-            ui.heading("Up next");
+            ui.label(
+                RichText::new("Up next")
+                    .font(strong(Size::HEADING))
+                    .color(colors.text),
+            );
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                let close = theme::icon_button(
-                    ui,
-                    Icon::Close,
-                    28.0,
-                    theme::colors(ui.ctx()).muted,
-                    "Close Up next",
-                );
-                close.widget_info(|| {
-                    egui::WidgetInfo::labeled(egui::Role::Button, true, "Close Up next")
-                });
-                if close.clicked() {
+                if theme::icon_button(ui, Icon::Close, 28.0, colors.muted, "Close Up next")
+                    .clicked()
+                {
                     actions.push(Action::ToggleQueuePanel);
-                }
-                if self.preview_scroll.browsing {
-                    let color = theme::colors(ui.ctx()).accent_text;
-                    resumed = theme::icon_button(ui, Icon::Bars, 25.0, color, "Jump to current")
-                        .clicked();
                 }
             });
         });
-        if resumed {
-            self.preview_scroll.resume();
-        }
-        let current = self.queue.current.unwrap_or(0);
-        let row_height = 22.0 + ui.spacing().item_spacing.y;
-        let previous = self.preview_scroll.current.unwrap_or(current);
-        self.preview_scroll
-            .input(ui, self.queue.len().saturating_sub(previous), row_height);
-        let from = if self.preview_scroll.browsing {
-            previous
-        } else {
-            current
-        };
-        self.preview_scroll.current = Some(from);
-        let rows = &self.queue.items[from.min(self.queue.items.len())..];
-        if rows.is_empty() {
-            ui.label("The queue is empty");
-            return;
-        }
-        let mut scroll = egui::ScrollArea::vertical().id_salt("queue-preview-rows");
-        if !self.preview_scroll.browsing {
-            scroll = scroll.vertical_scroll_offset(0.0);
-        }
-        scroll.show_rows(ui, 22.0, rows.len(), |ui, visible| {
-            for index in visible {
-                let row = &rows[index];
-                let label = egui::Label::new(&row.track.title)
-                    .truncate()
-                    .sense(Sense::click());
-                let response = ui
-                    .add(label)
-                    .on_hover_text(format!("{} · {}", row.track.artist, row.track.title));
-                if response.double_clicked() {
-                    actions.push(Action::QueueJump(from + index));
+        ui.add_space(14.0);
+
+        let (_, playing) = self.now();
+        eyebrow(ui, "NOW PLAYING");
+        ui.add_space(6.0);
+        match self.queue.current_entry() {
+            Some(entry) => {
+                let track = &entry.track;
+                let catalog = self.catalog.as_ref();
+                let album = catalog.and_then(|c| c.album_of(track));
+                let (rect, response) =
+                    ui.allocate_exact_size(vec2(ui.available_width(), 62.0), Sense::click());
+                let enabled = album.is_some();
+                response.widget_info(|| {
+                    egui::WidgetInfo::labeled(
+                        egui::Role::Link,
+                        enabled,
+                        format!("Now playing: {}. Go to {}", track.title, track.album),
+                    )
+                });
+                let fill = if response.hovered() && enabled {
+                    colors.surface_hi
+                } else {
+                    colors.surface
+                };
+                ui.painter().rect_filled(rect, CornerRadius::same(10), fill);
+                let cover = Rect::from_min_size(
+                    pos2(rect.left() + 9.0, rect.center().y - 22.0),
+                    Vec2::splat(44.0),
+                );
+                let texture = catalog.and_then(|c| {
+                    let artwork = album.map_or(track.artwork, |a| a.artwork);
+                    self.art
+                        .get(artwork, ArtSize::Small, &c.library)
+                        .map(|image| image.0)
+                });
+                theme::cover(ui.painter(), cover, texture, 6, &track.album);
+                let x = cover.right() + 11.0;
+                let width = rect.right() - x - if playing { 34.0 } else { 10.0 };
+                clipped(
+                    ui.painter(),
+                    pos2(x, rect.center().y - 18.0),
+                    &track.title,
+                    strong(Size::BODY),
+                    colors.accent_text,
+                    width,
+                );
+                let artist = catalog::artist_label(&track.artist);
+                let line = if track.album.is_empty() {
+                    artist.to_owned()
+                } else {
+                    format!("{artist} · {}", track.album)
+                };
+                clipped(
+                    ui.painter(),
+                    pos2(x, rect.center().y + 2.0),
+                    &line,
+                    regular(Size::SMALL),
+                    colors.muted,
+                    width,
+                );
+                if playing {
+                    let bars = Rect::from_center_size(
+                        pos2(rect.right() - 20.0, rect.center().y),
+                        Vec2::splat(16.0),
+                    );
+                    paint_icon(ui.painter(), bars, Icon::Bars, colors.accent_text);
+                }
+                theme::focus_ring(ui, &response, rect, CornerRadius::same(10));
+                if response.on_hover_cursor(CursorIcon::PointingHand).clicked()
+                    && let Some(album) = album
+                {
+                    actions.push(Action::Go(Page::Album(album.id)));
                 }
             }
+            None => {
+                ui.label(
+                    RichText::new("Nothing playing")
+                        .font(regular(Size::BODY))
+                        .color(colors.faint),
+                );
+            }
+        }
+        ui.add_space(18.0);
+
+        let start = self
+            .queue
+            .current
+            .map_or(0, |c| c + 1)
+            .min(self.queue.len());
+        let upcoming = &self.queue.items[start..];
+        let mut title = "NEXT".to_owned();
+        if !upcoming.is_empty() {
+            let seconds: f64 = upcoming.iter().map(|e| e.track.seconds).sum();
+            title = format!(
+                "NEXT · {} · {}",
+                count(upcoming.len(), "song", "songs"),
+                format_length(seconds)
+            )
+            .to_uppercase();
+        }
+        ui.horizontal(|ui| {
+            eyebrow(ui, &title);
+            if !upcoming.is_empty() {
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    let clear = ui
+                        .add(
+                            egui::Button::new(
+                                RichText::new("Clear")
+                                    .font(strong(Size::SMALL))
+                                    .color(colors.accent_text),
+                            )
+                            .frame(false),
+                        )
+                        .on_hover_text("Remove every song after the one playing");
+                    clear.widget_info(|| {
+                        egui::WidgetInfo::labeled(egui::Role::Button, true, "Clear Up next")
+                    });
+                    if clear.clicked() {
+                        actions.push(Action::QueueClear);
+                    }
+                });
+            }
         });
+        ui.add_space(6.0);
+
+        let footer = 40.0;
+        let height = (ui.available_height() - footer - 10.0).max(0.0);
+        if upcoming.is_empty() {
+            let (rect, _) =
+                ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::hover());
+            let text = if self.queue.is_empty() {
+                "Double-click a song, or use Play on an album or playlist."
+            } else {
+                "Nothing after this song."
+            };
+            let galley = ui.painter().layout(
+                text.to_owned(),
+                regular(Size::SMALL),
+                colors.faint,
+                rect.width() - 24.0,
+            );
+            ui.painter().galley(
+                pos2(rect.center().x - galley.size().x / 2.0, rect.top() + 18.0),
+                galley,
+                colors.faint,
+            );
+        } else {
+            self.up_next_rows(ui, start, height, actions);
+        }
+        ui.add_space(10.0);
+        ui.vertical_centered(|ui| {
+            if theme::pill(ui, Some(Icon::Queue), "Open full queue", false).clicked() {
+                actions.push(Action::Go(Page::Queue));
+            }
+        });
+    }
+
+    /// The songs after the playing one. Drag a row to move it.
+    fn up_next_rows(&mut self, ui: &mut Ui, start: usize, height: f32, actions: &mut Vec<Action>) {
+        const HEIGHT: f32 = 50.0;
+        let colors = theme::colors(ui.ctx());
+        let catalog = self.catalog.as_ref();
+        let rows = &self.queue.items[start..];
+        let art = &mut self.art;
+        let drag_id = Id::unique("up-next-drag");
+        let dragging: Option<u64> = ui.data(|data| data.get_temp(drag_id));
+        let dragged = dragging.and_then(|uid| rows.iter().position(|e| e.uid == uid));
+        let pointer = ui.ctx().pointer_interact_pos();
+        let released = ui.input(|input| input.pointer.any_released());
+        let enabled = ui.is_enabled();
+        let mut slot = None;
+        ui.scope(|ui| {
+            ui.spacing_mut().item_spacing.y = 0.0;
+            egui::ScrollArea::vertical()
+                .id_salt("up-next")
+                .auto_shrink([false, false])
+                .max_height(height)
+                .min_scrolled_height(height)
+                .show_rows(ui, HEIGHT, rows.len(), |ui, range| {
+                    let origin = ui.cursor().top() - range.start as f32 * HEIGHT;
+                    let width = ui.available_width();
+                    for index in range {
+                        let entry = &rows[index];
+                        let track = &entry.track;
+                        let (rect, response) =
+                            ui.allocate_exact_size(vec2(width, HEIGHT), Sense::click_and_drag());
+                        let label = format!("{}, {}", track.title, track.artist);
+                        response.widget_info(|| {
+                            egui::WidgetInfo::labeled(egui::Role::ListItem, enabled, &label)
+                        });
+                        let moving = dragged == Some(index);
+                        let hovered = dragging.is_none() && ui.rect_contains_pointer(rect);
+                        let painter = ui.painter();
+                        if moving || hovered {
+                            let fill = if moving {
+                                colors.surface_hi
+                            } else {
+                                colors.surface
+                            };
+                            painter.rect_filled(rect, CornerRadius::same(8), fill);
+                        }
+                        if moving || hovered {
+                            // A grip of six dots.
+                            for (column, row) in (0..2).flat_map(|c| (0..3).map(move |r| (c, r))) {
+                                painter.circle_filled(
+                                    pos2(
+                                        rect.left() + 7.0 + column as f32 * 4.0,
+                                        rect.center().y - 4.0 + row as f32 * 4.0,
+                                    ),
+                                    1.2,
+                                    colors.faint,
+                                );
+                            }
+                        }
+                        let cover = Rect::from_min_size(
+                            pos2(rect.left() + 18.0, rect.center().y - 19.0),
+                            Vec2::splat(38.0),
+                        );
+                        let texture = catalog.and_then(|c| {
+                            let artwork = c.album_of(track).map_or(track.artwork, |a| a.artwork);
+                            art.get(artwork, ArtSize::Small, &c.library)
+                                .map(|image| image.0)
+                        });
+                        theme::cover(painter, cover, texture, 5, &track.album);
+                        let x = cover.right() + 10.0;
+                        let text_width = rect.right() - x - 48.0;
+                        clipped(
+                            painter,
+                            pos2(x, rect.center().y - 17.0),
+                            &track.title,
+                            regular(Size::BODY),
+                            colors.text,
+                            text_width,
+                        );
+                        clipped(
+                            painter,
+                            pos2(x, rect.center().y + 2.0),
+                            catalog::artist_label(&track.artist),
+                            regular(Size::SMALL),
+                            colors.muted,
+                            text_width,
+                        );
+                        if hovered || response.has_focus() {
+                            let close = Rect::from_center_size(
+                                pos2(rect.right() - 20.0, rect.center().y),
+                                Vec2::splat(28.0),
+                            );
+                            let mut child = ui.new_child(UiBuilder::new().max_rect(close));
+                            if theme::icon_button(
+                                &mut child,
+                                Icon::Close,
+                                28.0,
+                                colors.muted,
+                                "Remove from Up next",
+                            )
+                            .clicked()
+                            {
+                                actions.push(Action::QueueRemove(start + index));
+                            }
+                        } else if track.seconds > 0.0 {
+                            ui.painter().text(
+                                pos2(rect.right() - 10.0, rect.center().y),
+                                Align2::RIGHT_CENTER,
+                                format_time(track.seconds),
+                                regular(Size::SMALL),
+                                colors.muted,
+                            );
+                        }
+                        theme::focus_ring_inside(ui, &response, rect, CornerRadius::same(8));
+                        if response.drag_started() {
+                            ui.data_mut(|data| data.insert_temp(drag_id, entry.uid));
+                        }
+                        let keys = response.has_focus().then(|| {
+                            ui.input(|input| {
+                                (
+                                    input.key_pressed(egui::Key::Enter),
+                                    input.key_pressed(egui::Key::Delete)
+                                        || input.key_pressed(egui::Key::Backspace),
+                                )
+                            })
+                        });
+                        if response.double_clicked() || keys.is_some_and(|k| k.0) {
+                            actions.push(Action::QueueJump(start + index));
+                        }
+                        if keys.is_some_and(|k| k.1) {
+                            actions.push(Action::QueueRemove(start + index));
+                        }
+                        let response = if dragging.is_some() {
+                            response.on_hover_cursor(CursorIcon::Grabbing)
+                        } else {
+                            response
+                                .on_hover_cursor(CursorIcon::Grab)
+                                .on_hover_text("Double-click to play. Drag to move.")
+                        };
+                        response.context_menu(|ui| {
+                            if ui.button("Play now").clicked() {
+                                actions.push(Action::QueueJump(start + index));
+                            }
+                            if ui.button("Remove from Up next").clicked() {
+                                actions.push(Action::QueueRemove(start + index));
+                            }
+                        });
+                    }
+                    if let (Some(from), Some(pointer)) = (dragged, pointer) {
+                        // Where the row would land, as a line between two rows.
+                        let at = ((pointer.y - origin) / HEIGHT)
+                            .round()
+                            .clamp(0.0, rows.len() as f32);
+                        let y = origin + at * HEIGHT;
+                        ui.painter().hline(
+                            ui.max_rect().x_range(),
+                            y,
+                            Stroke::new(2.0, colors.accent_text),
+                        );
+                        slot = Some((from, at as usize));
+                        // Scroll while the row is held near the top or bottom edge.
+                        let clip = ui.clip_rect();
+                        let edge = if pointer.y < clip.top() + 28.0 {
+                            8.0
+                        } else if pointer.y > clip.bottom() - 28.0 {
+                            -8.0
+                        } else {
+                            0.0
+                        };
+                        if edge != 0.0 {
+                            ui.scroll_with_delta(vec2(0.0, edge));
+                            ui.ctx().request_repaint();
+                        }
+                    }
+                });
+        });
+        if dragging.is_some() && (released || dragged.is_none()) {
+            ui.data_mut(|data| data.remove::<u64>(drag_id));
+            if released && let Some((from, at)) = slot {
+                let to = if at > from { at - 1 } else { at };
+                if to != from {
+                    actions.push(Action::QueueMove {
+                        from: start + from,
+                        to: start + to,
+                    });
+                }
+            }
+        }
     }
 
     fn collection_page(&mut self, ui: &mut Ui, group: Collection, actions: &mut Vec<Action>) {
@@ -1650,8 +2075,13 @@ impl App {
                         .chain(&self.listening.albums)
                         .filter_map(|id| catalog.album_index.get(id).copied())
                         .collect();
-                    let tracks: std::collections::HashSet<_> =
-                        catalog.library.favourite_tracks.iter().copied().collect();
+                    let tracks: std::collections::HashSet<_> = catalog
+                        .library
+                        .favourite_tracks
+                        .iter()
+                        .chain(&self.listening.tracks)
+                        .copied()
+                        .collect();
                     catalog
                         .library
                         .tracks
@@ -1914,8 +2344,11 @@ impl App {
             ArtistRole::Album => &mut self.settings.artist_sort,
             ArtistRole::Track => &mut self.settings.track_artist_sort,
         };
-        let title = role.label();
-        let plural = title.to_ascii_lowercase();
+        let title = "Artists";
+        let plural = match role {
+            ArtistRole::Album => "album artists",
+            ArtistRole::Track => "artists",
+        };
         let header = header_slot(ui);
         let mut reset = false;
         ui.horizontal(|ui| {
@@ -1964,6 +2397,14 @@ impl App {
                 *artist_sort = ArtistSort::Random;
                 reset = true;
             }
+            ui.add_space(10.0);
+            let only = role == ArtistRole::Album;
+            if theme::chip(ui, "Only album artists", only)
+                .on_hover_text("Leave out artists who only appear on other artists’ albums")
+                .clicked()
+            {
+                actions.push(Action::SetAlbumArtistsOnly(!only));
+            }
         });
         if reset || browser.rows.is_none() {
             browser.rows = Some(catalog.artist_order(
@@ -1977,7 +2418,10 @@ impl App {
             }
         }
         let order = browser.rows.as_deref().unwrap_or_default();
-        let found = count(order.len(), "artist", "artists");
+        let found = match role {
+            ArtistRole::Album => count(order.len(), "album artist", "album artists"),
+            ArtistRole::Track => count(order.len(), "artist", "artists"),
+        };
         page_header_in(ui, header, title, &found, |_| ());
         ui.add_space(14.0);
         if order.is_empty() {
@@ -2620,6 +3064,38 @@ impl App {
 
     // ---- now playing ------------------------------------------------------
 
+    /// The star beside the playing song. iBroadcast favourites show filled
+    /// and stay as they are; the star adds or removes a local favourite.
+    fn favourite_star(&self, ui: &mut Ui, rect: Rect, track: u64, actions: &mut Vec<Action>) {
+        let colors = theme::colors(ui.ctx());
+        let remote = self
+            .catalog
+            .as_ref()
+            .is_some_and(|c| c.library.favourite_tracks.contains(&track));
+        let local = self.listening.tracks.contains(&track);
+        let (tip, color) = if remote {
+            (
+                "Favourite in iBroadcast. Change it in iBroadcast.",
+                colors.accent_text,
+            )
+        } else if local {
+            (
+                "Remove from Favourites on this computer",
+                colors.accent_text,
+            )
+        } else {
+            ("Add to Favourites on this computer", colors.muted)
+        };
+        let mut child = ui.new_child(UiBuilder::new().max_rect(rect));
+        let star = theme::icon_button(&mut child, Icon::Star(remote || local), 30.0, color, tip);
+        star.widget_info(|| {
+            egui::WidgetInfo::selected(egui::Role::Button, true, remote || local, "Favourite")
+        });
+        if star.clicked() && !remote {
+            actions.push(Action::ToggleFavouriteTrack(track));
+        }
+    }
+
     pub(super) fn now_playing(&mut self, ui: &mut Ui, actions: &mut Vec<Action>) {
         let colors = theme::colors(ui.ctx());
         let snapshot = self.player.output.snapshot();
@@ -2650,7 +3126,16 @@ impl App {
                 });
                 theme::cover(ui.painter(), cover, texture, 6, &track.album);
                 let x = cover.right() + 12.0;
-                let width = left.right() - x - 4.0;
+                let width = left.right() - x - 40.0;
+                self.favourite_star(
+                    ui,
+                    Rect::from_center_size(
+                        pos2(left.right() - 18.0, cover.center().y),
+                        Vec2::splat(30.0),
+                    ),
+                    track.id,
+                    actions,
+                );
                 let title = clipped(
                     ui.painter(),
                     pos2(x, cover.top() + 6.0),
@@ -2844,7 +3329,7 @@ impl App {
 
         let bar_y = center.bottom() - 14.0;
         let label_w = 46.0;
-        let bar_width = (center.width() - 2.0 * label_w - 16.0).min(560.0);
+        let bar_width = (center.width() - 2.0 * label_w - 16.0).min(640.0);
         let bar = Rect::from_center_size(pos2(cx, bar_y), vec2(bar_width, 4.0));
         self.seek_bar(
             ui,
@@ -2905,7 +3390,16 @@ impl App {
             Rect::from_center_size(pos2(mute_rect.left() - 22.0, vy), Vec2::splat(30.0));
         let mut child = ui.new_child(UiBuilder::new().max_rect(queue_rect));
         let on_queue = self.page == Page::Queue || self.settings.queue_panel;
-        if theme::icon_button(
+        if on_queue {
+            ui.painter()
+                .rect_filled(queue_rect, CornerRadius::same(8), colors.surface_hi);
+        }
+        let tip = if cfg!(target_os = "macos") {
+            "Up next (⌘U)"
+        } else {
+            "Up next (Ctrl+U)"
+        };
+        let queue_button = theme::icon_button(
             &mut child,
             Icon::Queue,
             30.0,
@@ -2914,19 +3408,17 @@ impl App {
             } else {
                 colors.muted
             },
-            "Queue",
-        )
-        .clicked()
-        {
-            actions.push(
-                if ui.ctx().content_rect().width() >= 920.0 && self.page != Page::Queue {
-                    Action::ToggleQueuePanel
-                } else if self.page == Page::Queue {
-                    Action::Back
-                } else {
-                    Action::Go(Page::Queue)
-                },
-            );
+            tip,
+        );
+        queue_button.widget_info(|| {
+            egui::WidgetInfo::selected(egui::Role::Button, true, on_queue, "Up next")
+        });
+        if queue_button.clicked() {
+            actions.push(if self.page == Page::Queue {
+                Action::Back
+            } else {
+                Action::ToggleQueuePanel
+            });
         }
         let mini_rect =
             Rect::from_center_size(pos2(queue_rect.left() - 17.0, vy), Vec2::splat(30.0));
@@ -2942,7 +3434,23 @@ impl App {
         {
             actions.push(Action::ToggleMiniPlayer);
         }
+        let format = self
+            .queue
+            .current_entry()
+            .map(|entry| format_name(&entry.track.mime))
+            .unwrap_or_default();
         let route = match snapshot.route {
+            Some(Route::Direct(Quality::Original)) => {
+                match (
+                    snapshot.source_bits,
+                    snapshot.source_rate,
+                    format.is_empty(),
+                ) {
+                    (_, _, true) => "Original".to_owned(),
+                    (Some(bits), Some(rate), false) => format!("{format} {bits}/{}", khz(rate)),
+                    _ => format!("{format} · Original"),
+                }
+            }
             Some(Route::Hls(q)) => format!("{} · HLS", quality_label(q)),
             Some(Route::Direct(q)) => quality_label(q).to_owned(),
             None => String::new(),
@@ -2950,44 +3458,123 @@ impl App {
         if has_track && !route.is_empty() {
             let galley =
                 ui.painter()
-                    .layout_no_wrap(route.clone(), regular(Size::MICRO), colors.muted);
+                    .layout_no_wrap(route.clone(), strong(Size::MICRO), colors.muted);
             let badge = Rect::from_min_size(
-                pos2(mini_rect.left() - 8.0 - galley.size().x - 14.0, vy - 10.0),
-                vec2(galley.size().x + 14.0, 20.0),
+                pos2(mini_rect.left() - 8.0 - galley.size().x - 18.0, vy - 12.0),
+                vec2(galley.size().x + 18.0, 24.0),
             );
             if badge.left() > right.left() {
                 let rate = snapshot
                     .source_rate
                     .map(|rate| {
                         format!(
-                            "{:.1} kHz → {:.1} kHz output",
-                            rate as f64 / 1000.0,
-                            self.player.output.rate as f64 / 1000.0
+                            "{} kHz → {} kHz output",
+                            khz(rate),
+                            khz(self.player.output.rate)
                         )
                     })
-                    .unwrap_or_else(|| {
-                        format!("{:.1} kHz output", self.player.output.rate as f64 / 1000.0)
-                    });
-                let format = self
+                    .unwrap_or_else(|| format!("{} kHz output", khz(self.player.output.rate)));
+                let stored = self
                     .queue
                     .current_entry()
                     .map(|entry| entry.track.mime.as_str())
                     .unwrap_or("");
-                ui.interact(badge, Id::unique("active-stream"), Sense::hover())
-                    .on_hover_text(format!("{route} · {rate}\nStored file: {format}"));
+                let response = ui
+                    .interact(badge, Id::unique("active-stream"), Sense::click())
+                    .on_hover_cursor(CursorIcon::PointingHand);
+                response.widget_info(|| {
+                    egui::WidgetInfo::labeled(
+                        egui::Role::Button,
+                        true,
+                        format!("Streaming quality: {route}"),
+                    )
+                });
+                let open =
+                    egui::Popup::is_id_open(ui.ctx(), egui::Popup::default_response_id(&response));
+                let response = if open {
+                    response
+                } else {
+                    response.on_hover_text(format!(
+                        "{route} · {rate}\nStored file: {stored}\nClick to change the streaming quality."
+                    ))
+                };
+                let fill = if response.hovered() || open {
+                    colors.surface_hi
+                } else {
+                    colors.surface
+                };
+                ui.painter()
+                    .rect_filled(badge, CornerRadius::same(12), fill);
                 ui.painter().rect_stroke(
                     badge,
-                    CornerRadius::same(10),
+                    CornerRadius::same(12),
                     Stroke::new(1.0, colors.line),
                     egui::StrokeKind::Inside,
                 );
                 ui.painter().galley(
-                    badge.min + vec2(7.0, 10.0 - galley.size().y / 2.0),
+                    badge.min + vec2(9.0, 12.0 - galley.size().y / 2.0),
                     galley,
-                    colors.muted,
+                    colors.text,
                 );
+                theme::focus_ring(ui, &response, badge, CornerRadius::same(12));
+                let premium = self.catalog.as_ref().is_some_and(|c| c.library.premium);
+                let current = self.settings.quality();
+                egui::Popup::menu(&response).show(|ui| {
+                    ui.set_min_width(170.0);
+                    ui.label(
+                        RichText::new("STREAMING QUALITY")
+                            .font(strong(Size::MICRO))
+                            .color(colors.faint),
+                    );
+                    ui.add_enabled_ui(premium, |ui| {
+                        for quality in super::QUALITIES {
+                            if ui
+                                .selectable_label(current == quality, quality_label(quality))
+                                .clicked()
+                            {
+                                actions.push(Action::SetQuality(quality));
+                                ui.close();
+                            }
+                        }
+                    });
+                    if !premium {
+                        ui.label(
+                            RichText::new("Higher qualities need iBroadcast Premium.")
+                                .font(regular(Size::SMALL))
+                                .color(colors.muted),
+                        );
+                    }
+                });
             }
         }
+    }
+}
+
+/// The short name of a file type, like "FLAC" for "audio/flac".
+fn format_name(mime: &str) -> String {
+    let kind = mime
+        .rsplit('/')
+        .next()
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    let kind = kind.strip_prefix("x-").unwrap_or(&kind);
+    match kind {
+        "" => String::new(),
+        "mpeg" | "mp3" => "MP3".to_owned(),
+        "mp4" | "m4a" | "aac" => "AAC".to_owned(),
+        "ogg" | "vorbis" => "Ogg".to_owned(),
+        "wav" | "wave" => "WAV".to_owned(),
+        "aiff" => "AIFF".to_owned(),
+        other => other.to_ascii_uppercase(),
+    }
+}
+
+/// A sample rate in kHz, like "44.1" or "48".
+fn khz(rate: u32) -> String {
+    if rate.is_multiple_of(1000) {
+        (rate / 1000).to_string()
+    } else {
+        format!("{:.1}", f64::from(rate) / 1000.0)
     }
 }
 
@@ -3157,6 +3744,21 @@ fn play_buttons_reversed(ui: &mut Ui, tracks: &[usize], actions: &mut Vec<Action
     play_buttons(ui, tracks, actions, true);
 }
 
+/// A small uppercase label over a group, like NOW PLAYING.
+fn eyebrow(ui: &mut Ui, text: &str) {
+    let colors = theme::colors(ui.ctx());
+    ui.label(
+        RichText::new(text)
+            .font(strong(Size::MICRO))
+            .color(colors.faint),
+    );
+}
+
+/// The height `section_label` takes, for planning the sidebar.
+const SECTION_LABEL: f32 = 24.0;
+/// The space between sidebar groups.
+const GROUP_GAP: f32 = 12.0;
+
 fn section_label(ui: &mut Ui, text: &str) {
     let colors = theme::colors(ui.ctx());
     ui.add_space(2.0);
@@ -3179,12 +3781,36 @@ pub(super) fn nav_item(
     selected: bool,
 ) -> egui::Response {
     let colors = theme::colors(ui.ctx());
+    let lead = if icon.is_some() { 26.0 } else { 0.0 };
+    nav_item_with(ui, lead, label, count, selected, |ui, rect| {
+        if let Some(icon) = icon {
+            let color = if selected {
+                colors.accent_text
+            } else {
+                colors.muted
+            };
+            let r =
+                Rect::from_center_size(pos2(rect.left() + 8.0, rect.center().y), Vec2::splat(16.0));
+            paint_icon(ui.painter(), r, icon, color);
+        }
+    })
+}
+
+/// A sidebar row. `lead` is the room `paint_lead` gets before the label.
+fn nav_item_with(
+    ui: &mut Ui,
+    lead: f32,
+    label: &str,
+    count: Option<usize>,
+    selected: bool,
+    paint_lead: impl FnOnce(&Ui, Rect),
+) -> egui::Response {
+    let colors = theme::colors(ui.ctx());
     let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), 32.0), Sense::click());
     let enabled = ui.is_enabled();
     response
         .widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, enabled, selected, label));
     if ui.is_rect_visible(rect) {
-        let painter = ui.painter();
         let fill = if selected {
             colors.surface_hi
         } else if response.hovered() {
@@ -3192,23 +3818,16 @@ pub(super) fn nav_item(
         } else {
             Color32::TRANSPARENT
         };
-        painter.rect_filled(rect, CornerRadius::same(7), fill);
+        ui.painter().rect_filled(rect, CornerRadius::same(7), fill);
         let mut x = rect.left() + 10.0;
-        let color = if selected { colors.text } else { colors.muted };
-        if let Some(icon) = icon {
-            let r = Rect::from_center_size(pos2(x + 8.0, rect.center().y), Vec2::splat(16.0));
-            paint_icon(
-                painter,
-                r,
-                icon,
-                if selected {
-                    colors.accent_text
-                } else {
-                    colors.muted
-                },
+        if lead > 0.0 {
+            paint_lead(
+                ui,
+                Rect::from_min_max(pos2(x, rect.top()), pos2(x + lead, rect.bottom())),
             );
-            x += 26.0;
+            x += lead;
         }
+        let painter = ui.painter();
         let count_text = count.map(|n| catalog::count(n, "", "").trim().to_owned());
         let count_w = count_text
             .as_ref()
@@ -3222,7 +3841,7 @@ pub(super) fn nav_item(
             } else {
                 regular(Size::BODY)
             },
-            if selected { colors.text } else { color },
+            if selected { colors.text } else { colors.muted },
             rect.right() - x - count_w - 8.0,
         );
         if let Some(text) = count_text {
@@ -3237,6 +3856,51 @@ pub(super) fn nav_item(
         theme::focus_ring(ui, &response, rect, CornerRadius::same(7));
     }
     response.on_hover_cursor(CursorIcon::PointingHand)
+}
+
+/// Colours for playlists without their own artwork. Picked by playlist id,
+/// so a playlist keeps its colour.
+const PLAYLIST_COLOURS: [Color32; 8] = [
+    Color32::from_rgb(226, 88, 52),
+    Color32::from_rgb(64, 112, 216),
+    Color32::from_rgb(46, 139, 106),
+    Color32::from_rgb(212, 154, 42),
+    Color32::from_rgb(138, 85, 216),
+    Color32::from_rgb(200, 65, 75),
+    Color32::from_rgb(42, 155, 176),
+    Color32::from_rgb(201, 80, 138),
+];
+
+/// The 24 point tile before a playlist's name: its artwork, or a colour.
+fn playlist_thumb(
+    ui: &Ui,
+    lead: Rect,
+    playlist: &tagcast_player::account::Playlist,
+    art: &mut Artwork,
+    catalog: &Catalog,
+) {
+    let rect = Rect::from_min_size(
+        pos2(lead.left() - 2.0, lead.center().y - 12.0),
+        Vec2::splat(24.0),
+    );
+    let colors = theme::colors(ui.ctx());
+    let painter = ui.painter();
+    if playlist.folder {
+        painter.rect_filled(rect, CornerRadius::same(5), colors.surface_hi);
+        paint_icon(painter, rect.shrink(5.0), Icon::Folder, colors.muted);
+        return;
+    }
+    if playlist.artwork != 0
+        && let Some((texture, _)) = art.get(playlist.artwork, ArtSize::Small, &catalog.library)
+    {
+        painter.add(
+            egui::epaint::RectShape::filled(rect, 5, Color32::WHITE)
+                .with_texture(texture, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0))),
+        );
+        return;
+    }
+    let colour = PLAYLIST_COLOURS[(playlist.id % PLAYLIST_COLOURS.len() as u64) as usize];
+    painter.rect_filled(rect, CornerRadius::same(5), colour);
 }
 
 fn artist_texture(
@@ -3449,6 +4113,18 @@ fn artist_picture(
 #[cfg(test)]
 mod grid_tests {
     use super::*;
+
+    #[test]
+    fn the_quality_pill_names_formats_and_rates_briefly() {
+        assert_eq!(format_name("audio/flac"), "FLAC");
+        assert_eq!(format_name("audio/x-flac"), "FLAC");
+        assert_eq!(format_name("audio/mpeg"), "MP3");
+        assert_eq!(format_name("audio/mp4"), "AAC");
+        assert_eq!(format_name(""), "");
+        assert_eq!(khz(44_100), "44.1");
+        assert_eq!(khz(48_000), "48");
+        assert_eq!(khz(88_200), "88.2");
+    }
 
     #[test]
     fn disc_headings_do_not_change_playback_row_indices() {

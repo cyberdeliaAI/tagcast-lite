@@ -95,13 +95,6 @@ pub enum ArtistRole {
 impl ArtistRole {
     pub const ALL: [Self; 2] = [Self::Album, Self::Track];
 
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::Album => "Album artists",
-            Self::Track => "Track artists",
-        }
-    }
-
     pub fn singular(self) -> &'static str {
         match self {
             Self::Album => "Album artist",

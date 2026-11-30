@@ -62,6 +62,8 @@ pub struct Snapshot {
     pub recoveries: usize,
     pub listened: f64,
     pub source_rate: Option<u32>,
+    /// Bits per sample in the source file, when its format says so (FLAC, WAV).
+    pub source_bits: Option<u32>,
     pub device_error: bool,
     pub track_key: u64,
     pub gapless_transition: bool,
@@ -81,6 +83,7 @@ struct OutputState {
     frames: VecDeque<Frame>,
     played_frames: u64,
     source_rate: Option<u32>,
+    source_bits: Option<u32>,
     track_key: u64,
     boundary: Option<Boundary>,
     gapless_transition: bool,
@@ -112,6 +115,7 @@ impl Output {
             frames: VecDeque::with_capacity(capacity),
             played_frames: 0,
             source_rate: None,
+            source_bits: None,
             track_key: 0,
             boundary: None,
             gapless_transition: false,
@@ -154,6 +158,7 @@ impl Output {
             recoveries: state.recoveries,
             listened: state.played_frames as f64 / f64::from(self.rate),
             source_rate: state.source_rate,
+            source_bits: state.source_bits,
             device_error: state.device_error,
             track_key: state.track_key,
             gapless_transition: state.gapless_transition,
@@ -199,6 +204,7 @@ impl Output {
         state.frames.clear();
         state.played_frames = 0;
         state.source_rate = None;
+        state.source_bits = None;
         state.position = position;
         state.duration = duration;
         state.paused = paused;
@@ -825,6 +831,8 @@ fn play_attempt(
                                 std::mem::replace(&mut decoded.converter, Converter::new(out.rate));
                             next.decoded.channels = next.channels;
                             decoded = next.decoded;
+                            let bits = decoded.bits;
+                            out.for_epoch(job.epoch, |state| state.source_bits = bits);
                             sent = n;
                             any_audio = true;
                             break;
@@ -852,7 +860,8 @@ fn play_attempt(
         }
         if !pending.is_empty() && !any_audio {
             out.for_epoch(job.epoch, |state| {
-                state.source_rate = Some(decoded.converter.source_rate)
+                state.source_rate = Some(decoded.converter.source_rate);
+                state.source_bits = decoded.bits;
             });
         }
         any_audio |= !pending.is_empty();
@@ -864,6 +873,8 @@ struct Decoded {
     format: Box<dyn FormatReader>,
     decoder: Box<dyn Decoder>,
     flac: bool,
+    /// Bits per sample, for showing the source format.
+    bits: Option<u32>,
     channels: usize,
     track: u32,
     time_base: Option<TimeBase>,
@@ -910,6 +921,7 @@ impl Decoded {
             .ok_or(Failure::Unsupported)?;
         let (id, time_base) = (track.id, track.codec_params.time_base);
         let flac = track.codec_params.codec == CODEC_TYPE_FLAC;
+        let bits = track.codec_params.bits_per_sample;
         let duration = track
             .codec_params
             .n_frames
@@ -948,6 +960,7 @@ impl Decoded {
             format: probe.format,
             decoder,
             flac,
+            bits,
             channels: 0,
             track: id,
             time_base,

@@ -218,6 +218,12 @@ impl SettingsWindow {
         self.open = true;
     }
 
+    /// Opens Account with the sign-out question already asked.
+    pub fn open_sign_out(&mut self) {
+        self.open(Section::Account);
+        self.confirm_sign_out = true;
+    }
+
     pub fn show(
         &mut self,
         ctx: &egui::Context,
@@ -838,7 +844,8 @@ fn shortcuts(ui: &mut Ui) {
         (
             "NAVIGATION",
             vec![
-                ("Search", vec![with("F")]),
+                ("Search", vec![with("K"), with("F")]),
+                ("Show or hide Up next", vec![with("U")]),
                 ("Back", vec!["Esc".to_owned()]),
                 ("Reload library", vec![with("R")]),
                 ("Settings", vec![with(",")]),

@@ -90,18 +90,19 @@ When upgrading from 0.3.6 or earlier, sign in once to authorize Tagcast Lite's
 own iBroadcast registration. Use the same iBroadcast account to access your
 locally saved favourites, queue and listening history.
 
-- **Sidebar:** Songs, Albums, Album artists, Track artists, Queue and playlist folders. Browse by
-  genre, tag or year, see favourites, or return to recently listened tracks.
-  Search finds artists, albums and songs as you type.
+- **Sidebar:** Library (Songs, Albums, Artists) and Listen (Favourites, Recently played,
+  Browse) stay in place while the playlists scroll. Drag the sidebar's edge to make room for
+  long playlist names. Browse by genre, tag or year. Search finds artists, albums and songs as
+  you type; ⌘K jumps to it.
 - **Playlists:** the iBroadcast description appears beneath the playlist title when available.
   Opening a playlist loads its custom iBroadcast cover. If the cover is missing or unavailable,
-  Lite shows up to four different album covers in track order. The sidebar and playlist folders
-  do not load these images.
-- **Artist views:** Album artists shows album credits and Track artists shows
-  the performers credited on songs. Cards open the albums for that role. Play
-  on a track artist page queues that artist's credited songs. Both views have
-  search, Name and Random sorting, and iBroadcast portraits where available.
-  Click Name again to reverse the order, or Random to reshuffle.
+  Lite shows up to four different album covers in track order. In the sidebar a playlist shows
+  its custom cover or a colour of its own.
+- **Artists:** everyone credited on a song. Turn on **Only album artists** to list album
+  credits instead. Cards open the albums for that role. Play on a track artist page queues
+  that artist's credited songs. The page has search, Name and Random sorting, and
+  iBroadcast portraits where available. Click Name again to reverse the order, or Random
+  to reshuffle.
 - **Albums:** click a cover to open it. Hover a cover and click its
   play button to play it right away.
   Click a genre on the album page to browse the albums in that genre.
@@ -121,23 +122,31 @@ locally saved favourites, queue and listening history.
   The ⋯ button next to them adds everything to the queue instead.
 - **Now-playing bar:** shuffle, previous, play/pause, next and repeat (off,
   all, one). Click or drag the position bar to seek. Click the title or artist
-  to open the album or artist. The queue button opens a side panel on wide
-  windows. System media controls receive track details and the playback clock.
+  to open the album or artist. The star adds the song to Favourites on this
+  computer; songs that are favourites in iBroadcast show a filled star. The
+  format pill shows what is playing, such as FLAC 16/44.1, and opens the
+  streaming quality menu. System media controls receive track details and the
+  playback clock.
+- **Up next:** the queue button (⌘U) opens a panel with the song playing and the
+  songs after it. Drag a song to move it, hover it to remove it, or choose
+  **Clear**. On a narrow window the panel covers the page; Esc closes it.
+  **Open full queue** shows the whole queue, including what already played.
 - **Listening:** the queue is restored per account and waits for Play. The
   player records tracks locally after ten seconds of output. Mark local album
-  favourites on the album page.
-- **Quality:** 128 kbps is the default. With Premium, **Settings → Playback**
-  offers 96, 192, 256 and 320 kbps and Original. A change restarts the current
+  favourites on the album page and local song favourites in the player bar.
+- **Quality:** 128 kbps is the default. With Premium, the format pill and
+  **Settings → Playback** offer 96, 192, 256 and 320 kbps and Original. A change restarts the current
   track at the same position.
 
 Volume, quality, shuffle, repeat, album and artist sort, and the window size are remembered.
 
 In **Queue**, the current song stays in view until you scroll. Choose **Jump to current**
-to follow playback again. The **Up next** panel has its own follow control.
+to follow playback again.
 
 ### Settings
 
-Click the gear next to your plan at the bottom of the sidebar to open Settings.
+Click the gear at the bottom of the sidebar to open Settings. Your account button
+next to it opens Account, Settings and Sign out.
 Under **Playback** you can choose the streaming quality, turn gapless playback
 on or off, and reconnect your audio output. Open **Account** to see your plan
 and library counts, reload the library with **Reload**, or **Sign out**.
@@ -177,9 +186,10 @@ writable installation folder. Source checkouts can use Git to update.
 | ← / → | Seek 10 seconds |
 | ⌘← / ⌘→ | Previous or next track |
 | ⌘↑ / ⌘↓ | Volume |
-| ⌘F | Search |
+| ⌘K or ⌘F | Search |
+| ⌘U | Show or hide Up next |
 | ⌘, | Open Settings from the library |
-| Esc | Clear the search or go back |
+| Esc | Close menus and Up next, clear the search or go back |
 | ⌘R | Reload the library |
 
 On Windows and Linux, use Ctrl instead of ⌘.

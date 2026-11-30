@@ -281,7 +281,6 @@ pub enum Icon {
     ExpandPlayer,
     /// A push pin, filled while it holds something in place.
     Pin(bool),
-    Microphone,
     Folder,
 }
 
@@ -629,24 +628,6 @@ pub fn paint_icon(painter: &egui::Painter, rect: Rect, icon: Icon, color: Color3
                     StrokeKind::Middle,
                 );
             }
-        }
-        Icon::Microphone => {
-            painter.rect_stroke(
-                Rect::from_min_max(p(-2.9, -8.4), p(2.9, 1.8)),
-                2.9 * s,
-                stroke,
-                StrokeKind::Middle,
-            );
-            arc(
-                painter,
-                p(0.0, 0.6),
-                5.7 * s,
-                0.0,
-                std::f32::consts::PI,
-                stroke,
-            );
-            painter.line_segment([p(0.0, 6.3), p(0.0, 8.6)], stroke);
-            painter.line_segment([p(-3.2, 8.6), p(3.2, 8.6)], stroke);
         }
         Icon::Folder => {
             painter.add(Shape::closed_line(
