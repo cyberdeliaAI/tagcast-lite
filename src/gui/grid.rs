@@ -249,14 +249,12 @@ pub fn show(
     mut tile: impl FnMut(&mut Ui, Rect, usize),
 ) -> f32 {
     let colors = theme::colors(ui.ctx());
-    if reset {
-        let id = ui.make_persistent_id(egui::IdSalt::new(scroll_id));
-        egui::scroll_area::State::default().store(ui.ctx(), id);
-    }
     let mut scroll = egui::ScrollArea::vertical()
         .id_salt(scroll_id)
         .auto_shrink([false, false]);
-    if let Some(top) = jump_to {
+    // A new order starts at the top; setting the offset outright also stops
+    // any scrolling still under way.
+    if let Some(top) = jump_to.or(reset.then_some(0.0)) {
         scroll = scroll.vertical_scroll_offset(top);
     }
     let output = scroll.show_viewport(ui, |ui, viewport| {
@@ -336,9 +334,13 @@ pub fn sectioned(
         pos2(full.right() - if jumps { JUMP } else { 0.0 }, full.bottom()),
     );
     let offset = ui
-        .scope_builder(egui::UiBuilder::new().max_rect(grid_rect), |ui| {
-            show(ui, salt, reset, jump_to, &layout, metrics, tile)
-        })
+        // A fixed id keeps the scroll position with this grid from frame to frame.
+        .scope_builder(
+            egui::UiBuilder::new()
+                .id_salt((salt, "area"))
+                .max_rect(grid_rect),
+            |ui| show(ui, salt, reset, jump_to, &layout, metrics, tile),
+        )
         .inner;
     if jumps {
         let index = Rect::from_min_max(pos2(grid_rect.right() + 4.0, full.top()), full.max);
@@ -462,6 +464,31 @@ mod tests {
         let range = layout.visible(150.0 * 500.0 + 10.0, 150.0 * 503.0);
         assert_eq!(range, 500..503);
         assert_eq!(layout.visible(0.0, 1.0), 0..1);
+    }
+
+    #[test]
+    fn a_reset_returns_to_the_top_after_a_jump() {
+        let ctx = egui::Context::default();
+        let layout = Layout::build(30_000, metrics(), signature(), |_| None);
+        let frame = |reset: bool, jump: Option<f32>| {
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(800.0, 600.0))),
+                ..Default::default()
+            };
+            let mut offset = 0.0;
+            let mut output = ctx.run_ui(input, |ui| {
+                egui::CentralPanel::default().show(ui, |ui| {
+                    offset = show(ui, "grid", reset, jump, &layout, metrics(), |_, _, _| ());
+                });
+            });
+            output.textures_delta.clear();
+            offset
+        };
+        frame(false, None);
+        frame(false, Some(50_000.0));
+        assert!(frame(false, None) > 40_000.0, "the jump holds");
+        frame(true, None);
+        assert_eq!(frame(false, None), 0.0, "a new order starts at the top");
     }
 
     #[test]
