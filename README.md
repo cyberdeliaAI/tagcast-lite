@@ -48,34 +48,48 @@ The cask is maintained in the [Cyberdelia Homebrew tap](https://github.com/cyber
 
 ## Screenshots
 
-![Album covers in random order with the library sidebar and playback controls](docs/screenshots/albums.jpg)
+![Now playing for Night Boat To Cairo by Madness, with the cover, quality tags, the visualiser and synced lyrics](docs/screenshots/now-playing.jpg)
+
+### Album
+
+![One Step Beyond (35th Anniversary) by Madness with its track list, album details and more albums by the artist](docs/screenshots/album.jpg)
+
+### Search
+
+![Search results for madness with the artist as top result, matching songs, artists and albums](docs/screenshots/search.jpg)
 
 ### Mini player
 
 <img src="docs/screenshots/mini-player.png" width="420" alt="Mini player showing Extra by Ken Ishii, with a seek bar and pin control">
 
 <details>
-<summary>More screenshots from v0.4.0</summary>
+<summary>More screenshots</summary>
 
-### Album
+### Search results filtered to albums
 
-![Jelly Tones by Ken Ishii with its Electro genre and eight tracks](docs/screenshots/album.jpg)
+![The 22 albums that match madness, shown as a cover grid](docs/screenshots/search-albums.jpg)
 
-### Playlist
+### Artists
 
-![Jared Hess Soundtrack playlist with its cover, description, song count and playing time](docs/screenshots/playlist.jpg)
-
-### Browse by genre
-
-![Genres sorted by track count, with album and track totals for each genre](docs/screenshots/genres.jpg)
+![Album artists in random order with round photos and album counts, at the medium size](docs/screenshots/artists.jpg)
 
 ### Appearance
 
-![Appearance settings with the Apple Music Classic theme selected](docs/screenshots/appearance.jpg)
+![Appearance settings with Dark, Light and System modes and the theme gallery, with Lite selected](docs/screenshots/appearance.jpg)
+
+### Themes
+
+![The player and its settings in the Catppuccin theme](docs/screenshots/theme-catppuccin.jpg)
+
+![The player and its settings in the light version of the Dracula theme](docs/screenshots/theme-light.jpg)
+
+### Account
+
+![Account settings with the iBroadcast plan, library totals, Reload and the option to ignore The when sorting](docs/screenshots/account.jpg)
 
 ### About and updates
 
-![About settings showing version 0.4.0 and the automatic update check](docs/screenshots/updates.jpg)
+![About settings showing version 0.5.0, up to date, with links to the source code, iBroadcast and the licence](docs/screenshots/updates.jpg)
 
 </details>
 
