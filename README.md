@@ -92,8 +92,13 @@ locally saved favourites, queue and listening history.
 
 - **Sidebar:** Library (Songs, Albums, Artists) and Listen (Favourites, Recently played,
   Browse) stay in place while the playlists scroll. Drag the sidebar's edge to make room for
-  long playlist names. Browse by genre, tag or year. Search finds artists, albums and songs as
-  you type; ⌘K jumps to it.
+  long playlist names. Browse by genre, tag or year. Search finds artists, albums, songs and
+  playlists as you type; ⌘K jumps to it.
+- **Search:** the All tab shows the top result, the best four songs, the
+  artists with their roles, a row of albums and matching playlists; Show all
+  opens the matching tab. Songs whose title or artist match come first; songs
+  found only through their album artist come last and say so. The Songs tab
+  draws more songs as you scroll.
 - **Playlists:** the iBroadcast description appears beneath the playlist title when available.
   Opening a playlist loads its custom iBroadcast cover. If the cover is missing or unavailable,
   Lite shows up to four different album covers in track order. In the sidebar a playlist shows

@@ -880,6 +880,10 @@ fn additional_artists<'a>(
         })
 }
 
+/// Separates the title and artist, the album and the album artist in
+/// `Track::search`.
+pub const SEARCH_PART: char = '\u{1}';
+
 pub fn fold(text: &str) -> String {
     text.nfkd()
         .filter(|c| !is_combining_mark(*c))
@@ -1122,8 +1126,10 @@ impl Library {
             ] {
                 tidy_in_place(name);
             }
+            // Parts are split by SEARCH_PART, which no typed word contains,
+            // so search can tell how a song matched.
             track.search = fold(&format!(
-                "{} {} {} {}",
+                "{} {}{SEARCH_PART}{}{SEARCH_PART}{}",
                 track.title, track.artist, track.album, track.album_artist
             ));
         }

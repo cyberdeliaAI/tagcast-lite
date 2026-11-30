@@ -6,7 +6,7 @@ use std::{
     sync::Arc,
 };
 
-use tagcast_player::account::{Library, Track, fold, sort_key};
+use tagcast_player::account::{Library, SEARCH_PART, Track, fold, sort_key};
 
 use super::grid::SectionKey;
 
@@ -966,10 +966,10 @@ impl Catalog {
             .split_whitespace()
             .map(str::to_owned)
             .collect();
-        let matches = |text: &str| words.iter().all(|w| text.contains(w.as_str()));
         if words.is_empty() {
             return SearchResults::default();
         }
+        let matches = |text: &str| words.iter().all(|w| text.contains(w.as_str()));
         let mut artists: Vec<usize> = (0..self.artists.len())
             .filter(|&i| matches(&self.artists[i].search))
             .collect();
@@ -983,36 +983,89 @@ impl Catalog {
                     .unwrap_or(0),
             )
         });
-        artists.truncate(24);
         let albums: Vec<usize> = (0..self.albums.len())
             .filter(|&i| matches(&self.albums[i].search))
-            .take(60)
             .collect();
-        let tracks: Vec<usize> = self
+        // Songs whose title or artist match come first, then album matches,
+        // then songs found only through the album artist.
+        let mut tiers: [Vec<usize>; 3] = Default::default();
+        for (index, track) in self.library.tracks.iter().enumerate() {
+            if !matches(&track.search) {
+                continue;
+            }
+            let mut parts = track.search.split(SEARCH_PART);
+            let named = parts.next().unwrap_or_default();
+            let album = parts.next().unwrap_or_default();
+            let tier = if matches(named) {
+                0
+            } else if words
+                .iter()
+                .all(|w| named.contains(w.as_str()) || album.contains(w.as_str()))
+            {
+                1
+            } else {
+                2
+            };
+            tiers[tier].push(index);
+        }
+        let via_album_artist = tiers[0].len() + tiers[1].len();
+        let [mut tracks, second, third] = tiers;
+        tracks.extend(second);
+        tracks.extend(third);
+        let playlists = self
             .library
-            .tracks
+            .playlists
             .iter()
             .enumerate()
-            .filter(|(_, t)| matches(&t.search))
-            .map(|(i, _)| i)
-            .take(SEARCH_SONGS)
+            .filter(|(_, playlist)| !playlist.folder && matches(&fold(&playlist.title)))
+            .map(|(index, _)| index)
             .collect();
+        let exact = fold(query.trim());
+        let top = artists
+            .iter()
+            .find(|&&i| fold(&self.artists[i].name) == exact)
+            .map(|&i| TopResult::Artist(i))
+            .or_else(|| {
+                albums
+                    .iter()
+                    .find(|&&i| fold(&self.albums[i].name) == exact)
+                    .map(|&i| TopResult::Album(i))
+            })
+            .or_else(|| artists.first().map(|&i| TopResult::Artist(i)))
+            .or_else(|| albums.first().map(|&i| TopResult::Album(i)))
+            .or_else(|| tracks.first().map(|&i| TopResult::Song(i)));
         SearchResults {
             artists,
             albums,
             tracks,
+            via_album_artist,
+            playlists,
+            top,
         }
     }
 }
 
-/// Search shows at most this many songs.
+/// The best single match for a search.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum TopResult {
+    Artist(usize),
+    Album(usize),
+    Song(usize),
+}
+
+/// The Songs tab draws this many more songs each time its end comes into view.
 pub const SEARCH_SONGS: usize = 500;
 
 #[derive(Default)]
 pub struct SearchResults {
     pub artists: Vec<usize>,
     pub albums: Vec<usize>,
+    /// Every matching song, best matches first.
     pub tracks: Vec<usize>,
+    /// Songs from this position on match only through their album artist.
+    pub via_album_artist: usize,
+    pub playlists: Vec<usize>,
+    pub top: Option<TopResult>,
 }
 
 pub fn format_time(seconds: f64) -> String {
@@ -1513,6 +1566,16 @@ mod tests {
         // The album artist is searchable too.
         let results = catalog.search("bjork venus");
         assert_eq!(results.tracks.len(), 1);
+        assert_eq!(
+            results.via_album_artist, 0,
+            "found through the album artist"
+        );
+        let results = catalog.search("bjork");
+        assert_eq!(
+            results.via_album_artist, 1,
+            "Human Behaviour is Björk's own"
+        );
+        assert_eq!(results.top, Some(TopResult::Artist(results.artists[0])));
         let results = catalog.search("bjork human");
         assert_eq!(results.tracks.len(), 1);
         assert_eq!(catalog.search("debut").albums.len(), 1);
