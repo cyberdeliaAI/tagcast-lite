@@ -360,11 +360,7 @@ pub fn jump_index(ui: &mut Ui, rect: Rect, layout: &Layout, offset: f32) -> Opti
     let step = (rect.height() / count as f32).min(22.0);
     let top = rect.center().y - step * count as f32 / 2.0;
     let active = layout.active_jump(offset);
-    let font = if step < 14.0 {
-        strong(Size::MICRO - 1.0)
-    } else {
-        strong(Size::MICRO)
-    };
+    let font = strong(Size::MICRO);
     let mut target = None;
     for (index, jump) in layout.jumps.iter().enumerate() {
         let cell = Rect::from_min_size(

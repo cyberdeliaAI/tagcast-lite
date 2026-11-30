@@ -68,17 +68,27 @@ impl Album {
         }
     }
 
+    /// The latest upload date of the album's songs, like "2024-03-12".
+    pub fn added_date(&self) -> Option<String> {
+        (self.added > 0).then(|| {
+            let date = self.added / 1_000_000;
+            format!(
+                "{:04}-{:02}-{:02}",
+                date / 10_000,
+                date / 100 % 100,
+                date % 100
+            )
+        })
+    }
+
+    /// The iBroadcast album rating, 1 to 5, or 0 when unrated.
+    pub fn rating(&self) -> u8 {
+        self.rating
+    }
+
     pub fn sort_detail(&self, sort: AlbumSort) -> Option<String> {
         match sort {
-            AlbumSort::Added if self.added > 0 => {
-                let date = self.added / 1_000_000;
-                Some(format!(
-                    "Added {:04}-{:02}-{:02}",
-                    date / 10_000,
-                    date / 100 % 100,
-                    date % 100
-                ))
-            }
+            AlbumSort::Added => self.added_date().map(|date| format!("Added {date}")),
             AlbumSort::Rating if self.rating > 0 => Some(format!("Rating {}/5", self.rating)),
             _ => None,
         }
@@ -216,6 +226,16 @@ pub fn edition_start(title: &str) -> Option<usize> {
         start = Some(dash);
     }
     start
+}
+
+/// An edition suffix as plain words: " (2010 Remaster)" becomes "2010 Remaster".
+fn edition_note(suffix: &str) -> String {
+    let suffix = suffix.trim().trim_start_matches('-');
+    suffix
+        .split(|c: char| c.is_whitespace() || matches!(c, '(' | ')' | '[' | ']'))
+        .filter(|word| !word.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 fn compare_known<T: Ord + Default + PartialEq>(a: T, b: T, descending: bool) -> Ordering {
@@ -635,6 +655,33 @@ impl Catalog {
         }
     }
 
+    /// The edition note every song on an album shares, like "2010 Remaster".
+    pub fn album_edition(&self, index: usize) -> Option<String> {
+        let mut shared: Option<String> = None;
+        for &track in &self.albums[index].tracks {
+            let title = &self.track(track).title;
+            let note = edition_note(&title[edition_start(title)?..]);
+            match &shared {
+                None => shared = Some(note),
+                Some(seen) if seen.eq_ignore_ascii_case(&note) => {}
+                Some(_) => return None,
+            }
+        }
+        shared.filter(|note| !note.is_empty())
+    }
+
+    /// The file types of an album's songs, as stored in iBroadcast.
+    pub fn album_types(&self, index: usize) -> Vec<&str> {
+        let mut types: Vec<&str> = Vec::new();
+        for &track in &self.albums[index].tracks {
+            let mime = self.track(track).mime.as_str();
+            if !mime.is_empty() && !types.contains(&mime) {
+                types.push(mime);
+            }
+        }
+        types
+    }
+
     pub fn album_genres(&self, index: usize) -> impl ExactSizeIterator<Item = &str> {
         self.albums[index]
             .genre_indices
@@ -1034,6 +1081,12 @@ mod tests {
         assert_eq!(suffix("Part 1 - The Beginning"), None);
         assert_eq!(suffix("(Live)"), None, "a title is never only a suffix");
         assert_eq!(suffix("Plain"), None);
+        assert_eq!(edition_note(" (2010 Remaster)"), "2010 Remaster");
+        assert_eq!(
+            edition_note(" [Mono] (Remastered 2009)"),
+            "Mono Remastered 2009"
+        );
+        assert_eq!(edition_note(" - Radio Edit"), "Radio Edit");
     }
 
     use super::*;
