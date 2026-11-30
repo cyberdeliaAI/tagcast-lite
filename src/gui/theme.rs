@@ -261,6 +261,8 @@ pub enum Icon {
     Muted,
     Search,
     Back,
+    ArrowUp,
+    ArrowDown,
     Note,
     Album,
     Artist,
@@ -269,6 +271,8 @@ pub enum Icon {
     More,
     Close,
     Bars,
+    /// The playing indicator while paused: still bars.
+    BarsStill,
     Settings,
     Contrast,
     Keyboard,
@@ -509,6 +513,15 @@ pub fn paint_icon(painter: &egui::Painter, rect: Rect, icon: Icon, color: Color3
                 Stroke::new(2.0 * s, color),
             ));
         }
+        Icon::ArrowUp | Icon::ArrowDown => {
+            let flip = if icon == Icon::ArrowUp { 1.0 } else { -1.0 };
+            let q = |x: f32, y: f32| p(x, y * flip);
+            painter.line_segment([q(0.0, 7.0), q(0.0, -6.5)], Stroke::new(1.8 * s, color));
+            painter.add(Shape::line(
+                vec![q(-5.0, -1.5), q(0.0, -6.5), q(5.0, -1.5)],
+                Stroke::new(1.8 * s, color),
+            ));
+        }
         Icon::Note => {
             painter.circle_filled(p(-3.5, 5.0), 3.2 * s, color);
             painter.line_segment([p(-0.6, 5.0), p(-0.6, -7.5)], stroke);
@@ -551,6 +564,12 @@ pub fn paint_icon(painter: &egui::Painter, rect: Rect, icon: Icon, color: Color3
             let t = painter.ctx().input(|i| i.time) as f32;
             for (i, x) in [-5.0_f32, 0.0, 5.0].into_iter().enumerate() {
                 let h = 5.0 + 9.0 * (0.5 + 0.5 * (t * 7.0 + i as f32 * 2.1).sin());
+                let r = Rect::from_min_max(p(x - 1.6, 7.0 - h), p(x + 1.6, 7.0));
+                painter.rect_filled(r, 1.0 * s, color);
+            }
+        }
+        Icon::BarsStill => {
+            for (x, h) in [(-5.0_f32, 8.0_f32), (0.0, 13.0), (5.0, 10.0)] {
                 let r = Rect::from_min_max(p(x - 1.6, 7.0 - h), p(x + 1.6, 7.0));
                 painter.rect_filled(r, 1.0 * s, color);
             }
@@ -967,6 +986,18 @@ pub fn segmented<T: Copy + PartialEq>(
     value: &mut T,
     options: &[(T, &str)],
 ) -> bool {
+    segmented_named(ui, salt, value, options, &[])
+}
+
+/// Like `segmented`, with a fuller name per option for tooltips and screen
+/// readers, for short labels such as S, M and L.
+pub fn segmented_named<T: Copy + PartialEq>(
+    ui: &mut Ui,
+    salt: &str,
+    value: &mut T,
+    options: &[(T, &str)],
+    names: &[&str],
+) -> bool {
     let colors = colors(ui.ctx());
     let font = strong(Size::BODY);
     let widths: Vec<f32> = options
@@ -991,13 +1022,17 @@ pub fn segmented<T: Copy + PartialEq>(
     let enabled = ui.is_enabled();
     let mut changed = false;
     let mut x = rect.left() + 2.0;
-    for ((option, text), width) in options.iter().zip(widths) {
+    for (index, ((option, text), width)) in options.iter().zip(widths).enumerate() {
         let cell = Rect::from_min_size(pos2(x, rect.top() + 2.0), vec2(width, 24.0));
         x += width;
         let selected = *value == *option;
-        let response = ui.interact(cell, ui.scope_id().with((salt, *text)), Sense::click());
+        let mut response = ui.interact(cell, ui.scope_id().with((salt, *text)), Sense::click());
+        let name = names.get(index).copied().unwrap_or(text);
+        if names.get(index).is_some() {
+            response = response.on_hover_text(name);
+        }
         response.widget_info(|| {
-            egui::WidgetInfo::selected(egui::Role::RadioButton, enabled, selected, *text)
+            egui::WidgetInfo::selected(egui::Role::RadioButton, enabled, selected, name)
         });
         if response.clicked() && !selected {
             *value = *option;
@@ -1089,6 +1124,56 @@ pub fn line(
     let mut job = egui::text::LayoutJob::simple_singleline(text.to_owned(), font, color);
     job.wrap = egui::text::TextWrapping::truncate_at_width(width);
     painter.layout_job(job)
+}
+
+/// Lays out text over at most `rows` lines, ending in an ellipsis when it does not fit.
+pub fn lines(
+    painter: &egui::Painter,
+    text: &str,
+    font: FontId,
+    color: Color32,
+    width: f32,
+    rows: usize,
+) -> std::sync::Arc<egui::Galley> {
+    let mut job = egui::text::LayoutJob::simple(text.to_owned(), font, color, width.max(1.0));
+    job.wrap = egui::text::TextWrapping {
+        max_width: width.max(1.0),
+        max_rows: rows,
+        break_anywhere: false,
+        overflow_character: Some('…'),
+    };
+    painter.layout_job(job)
+}
+
+#[allow(clippy::too_many_arguments)]
+/// Draws one line in two colours: `text` up to `split` in `color`, the rest in
+/// `rest`. It ends in an ellipsis when it does not fit.
+pub fn clipped_split(
+    painter: &egui::Painter,
+    pos: Pos2,
+    text: &str,
+    split: usize,
+    font: FontId,
+    color: Color32,
+    rest: Color32,
+    width: f32,
+) -> Rect {
+    if width <= 4.0 {
+        return Rect::from_min_size(pos, Vec2::ZERO);
+    }
+    let split = split.min(text.len());
+    let mut job = egui::text::LayoutJob::default();
+    job.append(
+        &text[..split],
+        0.0,
+        egui::TextFormat::simple(font.clone(), color),
+    );
+    job.append(&text[split..], 0.0, egui::TextFormat::simple(font, rest));
+    job.wrap = egui::text::TextWrapping::truncate_at_width(width);
+    let galley = painter.layout_job(job);
+    let rect = Rect::from_min_size(pos, galley.size());
+    painter.galley(pos, galley, color);
+    rect
 }
 
 /// A deterministic colour for an artist's initial badge.

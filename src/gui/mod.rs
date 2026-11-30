@@ -3,6 +3,7 @@
 mod appearance;
 mod artwork;
 mod catalog;
+mod grid;
 mod listening;
 mod media;
 mod mini;
@@ -200,6 +201,10 @@ struct Settings {
     ignore_the: bool,
     /// The Artists page lists album artists only, instead of everyone on a track.
     album_artists_only: bool,
+    /// Cover size in the album and artist grids.
+    cover_size: grid::CoverSize,
+    /// Which song table columns show, and how wide they are.
+    columns: views::ColumnPrefs,
 }
 
 impl Default for Settings {
@@ -219,6 +224,8 @@ impl Default for Settings {
             automatic_updates: true,
             ignore_the: true,
             album_artists_only: false,
+            cover_size: grid::CoverSize::default(),
+            columns: views::ColumnPrefs::default(),
         }
     }
 }
