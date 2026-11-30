@@ -1264,74 +1264,92 @@ const HEADER: f32 = 34.0;
 /// Space between the sidebar and the page content.
 pub(super) const PAGE_GUTTER: f32 = 26.0;
 
-/// Room the back arrow takes at the start of a page heading. Only the
-/// heading moves aside for it; the content below keeps the page edge.
-const BACK_SLOT: f32 = 26.0;
-const BACK_INSET: &str = "page-back-inset";
-const BACK_LINE: &str = "page-back-line";
+/// The band at the top of the window with the sidebar, back and Now playing
+/// buttons. On macOS it shares the title bar with the window buttons.
+pub(super) const TOOLBAR: f32 = if cfg!(target_os = "macos") {
+    32.0
+} else {
+    40.0
+};
+/// The vertical centre of the toolbar buttons, from the top of the window:
+/// level with the macOS window buttons.
+const TOOLBAR_LINE: f32 = if cfg!(target_os = "macos") {
+    14.0
+} else {
+    20.0
+};
+/// Room the macOS window buttons take at the left of the toolbar when the
+/// sidebar is hidden.
+pub(super) const WINDOW_BUTTONS: f32 = 78.0;
 
-/// Lines the back arrow up with the title of a heading that does not start
-/// at the top of the page, such as a title beside a cover.
-fn align_back_arrow(ui: &Ui, y: f32) {
-    ui.data_mut(|data| data.insert_temp(Id::unique(BACK_LINE), y));
-}
-
-/// How far this frame's page heading starts from the page edge.
-fn back_inset(ui: &Ui) -> f32 {
-    ui.data(|data| data.get_temp::<f32>(Id::unique(BACK_INSET)))
-        .unwrap_or(0.0)
-}
-
-/// Starts a heading row after the back arrow, when there is one.
-fn indent_heading(ui: &mut Ui) {
-    let inset = back_inset(ui);
-    if inset > 0.0 {
-        ui.add_space(inset);
-    }
-}
-
-/// The back arrow, at the start of the heading with its point on the page
-/// edge and level with the title. Headings start after it; see [`indent_heading`].
-fn back_button(ui: &mut Ui, page: Rect, line: f32) -> bool {
+/// A square toolbar button. `pressed` shows that what it opens is open.
+fn toolbar_button(
+    ui: &mut Ui,
+    center: egui::Pos2,
+    icon: Icon,
+    name: &str,
+    tip: &str,
+    enabled: bool,
+    pressed: bool,
+) -> egui::Response {
     let colors = theme::colors(ui.ctx());
-    let centre = pos2(page.left() + 4.0, line);
-    let rect = Rect::from_center_size(centre, vec2(32.0, HEADER));
-    let response = ui.interact(rect, Id::unique("page-back"), Sense::click());
-    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "Back"));
-    theme::focus_ring(
-        ui,
-        &response,
-        Rect::from_center_size(centre, Vec2::splat(28.0)),
-        CornerRadius::same(8),
-    );
-    if response.hovered() {
-        ui.painter()
-            .circle_filled(centre, 14.0, colors.surface_hi.gamma_multiply(0.8));
-    }
-    let color = if response.hovered() {
+    let rect = Rect::from_center_size(center, Vec2::splat(28.0));
+    let sense = if enabled {
+        Sense::click()
+    } else {
+        Sense::hover()
+    };
+    let response = ui.interact(rect, Id::unique(("toolbar", name)), sense);
+    response.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, enabled, pressed, name));
+    let hovered = enabled && response.hovered();
+    let fill = if pressed {
+        colors.surface_hi
+    } else if hovered {
+        colors.surface
+    } else {
+        Color32::TRANSPARENT
+    };
+    ui.painter().rect_filled(rect, CornerRadius::same(8), fill);
+    let ink = if !enabled {
+        colors.faint
+    } else if pressed {
+        colors.accent_text
+    } else if hovered {
         colors.text
     } else {
         colors.muted
     };
     paint_icon(
         ui.painter(),
-        Rect::from_center_size(centre, Vec2::splat(17.0)),
-        Icon::Back,
-        color,
+        Rect::from_center_size(center, Vec2::splat(17.0)),
+        icon,
+        ink,
     );
-    response
-        .on_hover_cursor(CursorIcon::PointingHand)
-        .on_hover_text("Back")
-        .clicked()
+    theme::focus_ring(ui, &response, rect, CornerRadius::same(8));
+    let response = response.on_hover_text(tip);
+    if enabled {
+        response.on_hover_cursor(CursorIcon::PointingHand)
+    } else {
+        response
+    }
+}
+
+/// "Hide sidebar (⌥⌘S)" and the like.
+fn sidebar_tip(hidden: bool) -> &'static str {
+    match (hidden, cfg!(target_os = "macos")) {
+        (true, true) => "Show sidebar (⌥⌘S)",
+        (false, true) => "Hide sidebar (⌥⌘S)",
+        (true, false) => "Show sidebar (Ctrl+Alt+S)",
+        (false, false) => "Hide sidebar (Ctrl+Alt+S)",
+    }
 }
 
 /// Reserves the title row. Pages whose subtitle depends on the filters below
 /// it reserve first and fill the row with [`page_header_in`] afterwards.
 fn header_slot(ui: &mut Ui) -> Rect {
-    let inset = back_inset(ui);
     let (slot, _) = ui.allocate_exact_size(vec2(ui.available_width(), HEADER), Sense::hover());
     ui.add_space(12.0);
-    Rect::from_min_max(pos2(slot.left() + inset, slot.top()), slot.max)
+    slot
 }
 
 /// The title row of a page: the title, a quieter subtitle on the same
@@ -1778,7 +1796,6 @@ fn collection_header(
         .min((ui.available_width() * 0.3).max(96.0));
     let mut clicked = false;
     ui.horizontal_top(|ui| {
-        indent_heading(ui);
         let (rect, _) = ui.allocate_exact_size(Vec2::splat(size), Sense::hover());
         cover(ui, rect);
         ui.add_space(22.0);
@@ -1795,7 +1812,6 @@ fn collection_header(
             } else {
                 strong(Size::TITLE)
             };
-            let line = ui.fonts_mut(|fonts| fonts.row_height(&font));
             let title = theme::lines(ui.painter(), header.title, font, colors.text, width, 2);
             let cut = title.elided;
             let (slot, response) = ui.allocate_exact_size(title.size(), Sense::hover());
@@ -1803,7 +1819,6 @@ fn collection_header(
             if cut {
                 response.on_hover_text(header.title);
             }
-            align_back_arrow(ui, slot.top() + line / 2.0);
             if let Some(link) = header.link {
                 let response = ui.add(
                     egui::Label::new(
@@ -2145,6 +2160,21 @@ impl App {
 
     pub(super) fn sidebar(&mut self, ui: &mut Ui, actions: &mut Vec<Action>) {
         let colors = theme::colors(ui.ctx());
+        // The button that hides the sidebar: on macOS level with the window
+        // buttons at the top right, elsewhere beside the app name.
+        let top = ui.max_rect();
+        let center = if cfg!(target_os = "macos") {
+            pos2(
+                top.right() - 12.0,
+                ui.ctx().content_rect().top() + TOOLBAR_LINE,
+            )
+        } else {
+            pos2(top.right() - 12.0, top.top() + 18.0)
+        };
+        let tip = sidebar_tip(false);
+        if toolbar_button(ui, center, Icon::Sidebar, "Hide sidebar", tip, true, false).clicked() {
+            actions.push(Action::ToggleSidebar);
+        }
         ui.horizontal(|ui| {
             ui.add_space(4.0);
             theme::brand_mark(ui, 36.0, colors);
@@ -2538,6 +2568,81 @@ impl App {
             .on_hover_cursor(CursorIcon::PointingHand)
     }
 
+    /// The toolbar band above the page: the sidebar button when the sidebar
+    /// is hidden, Back, and Now playing while something is playing. Its empty
+    /// part moves the window, like a title bar.
+    pub(super) fn toolbar(&mut self, ui: &mut Ui, actions: &mut Vec<Action>) {
+        let band = ui.max_rect();
+        let drag = ui.interact(
+            ui.clip_rect(),
+            Id::unique("toolbar-drag"),
+            Sense::click_and_drag(),
+        );
+        if drag.drag_started() {
+            ui.ctx().send_viewport_cmd(egui::ViewportCommand::StartDrag);
+        }
+        if drag.double_clicked() {
+            let maximized = ui.ctx().input(|i| i.viewport().maximized.unwrap_or(false));
+            ui.ctx()
+                .send_viewport_cmd(egui::ViewportCommand::Maximized(!maximized));
+        }
+        let y = ui.ctx().content_rect().top() + TOOLBAR_LINE;
+        let mut x = band.left() + 14.0;
+        if self.settings.sidebar_hidden {
+            let tip = sidebar_tip(true);
+            if toolbar_button(
+                ui,
+                pos2(x, y),
+                Icon::Sidebar,
+                "Show sidebar",
+                tip,
+                true,
+                false,
+            )
+            .clicked()
+            {
+                actions.push(Action::ToggleSidebar);
+            }
+            x += 34.0;
+        }
+        let can_go_back = self.now_open || !self.history.is_empty();
+        let tip = if self.now_open {
+            "Back to library (Esc)"
+        } else {
+            "Back (Esc)"
+        };
+        if toolbar_button(ui, pos2(x, y), Icon::Back, "Back", tip, can_go_back, false).clicked() {
+            actions.push(if self.now_open {
+                Action::ToggleNowPlaying
+            } else {
+                Action::Back
+            });
+        }
+        x += 34.0;
+        if self.queue.current_entry().is_some() {
+            let (_, playing) = self.now();
+            let icon = if playing { Icon::Bars } else { Icon::BarsStill };
+            let tip = if cfg!(target_os = "macos") {
+                "Now playing (⌘L)"
+            } else {
+                "Now playing (Ctrl+L)"
+            };
+            if toolbar_button(
+                ui,
+                pos2(x, y),
+                icon,
+                "Now playing",
+                tip,
+                true,
+                self.now_open,
+            )
+            .clicked()
+            {
+                actions.push(Action::ToggleNowPlaying);
+            }
+        }
+    }
+
     // ---- pages ------------------------------------------------------------
 
     pub(super) fn main(&mut self, ui: &mut Ui, actions: &mut Vec<Action>) {
@@ -2570,12 +2675,6 @@ impl App {
             }
             return;
         }
-        let back = !self.history.is_empty();
-        let page = ui.max_rect();
-        ui.data_mut(|data| {
-            data.insert_temp(Id::unique(BACK_INSET), if back { BACK_SLOT } else { 0.0 });
-            data.insert_temp(Id::unique(BACK_LINE), page.top() + HEADER / 2.0);
-        });
         match self.page.clone() {
             Page::Songs => self.songs_page(ui, actions),
             Page::Albums => self.albums_page(ui, None, actions),
@@ -2592,11 +2691,6 @@ impl App {
             Page::Browse => self.browse_page(ui, actions),
             Page::BrowseAlbums(group) => self.albums_page(ui, Some(&group), actions),
             Page::Collection(collection) => self.collection_page(ui, collection, actions),
-        }
-        // Drawn after the page, which may have moved the title line.
-        let line = ui.data(|data| data.get_temp::<f32>(Id::unique(BACK_LINE)));
-        if back && back_button(ui, page, line.unwrap_or(page.top() + HEADER / 2.0)) {
-            actions.push(Action::Back);
         }
     }
 
@@ -2642,16 +2736,16 @@ impl App {
             ),
         ];
         ui.horizontal(|ui| {
-            let search_width = (ui.available_width() - 168.0).max(56.0);
-            reset |= ui
-                .add_sized(
-                    vec2(search_width, 32.0),
-                    egui::TextEdit::singleline(&mut browse.query)
-                        .id_salt("browse-search")
-                        .char_limit(200)
-                        .hint_text(format!("Search {plural}")),
-                )
-                .changed();
+            let search_width = (ui.available_width() - 168.0).clamp(120.0, 360.0);
+            reset |= theme::search_field(
+                ui,
+                &mut browse.query,
+                &format!("Search {plural}"),
+                "browse-search",
+                search_width,
+            )
+            .changed();
+            ui.add_space(4.0);
             let previous_sort = browse.sort;
             egui::ComboBox::from_id_salt("browse-sort")
                 .selected_text(
@@ -3417,7 +3511,6 @@ impl App {
     }
 
     fn artists_page(&mut self, ui: &mut Ui, role: ArtistRole, actions: &mut Vec<Action>) {
-        let colors = theme::colors(ui.ctx());
         let catalog = self.catalog.as_ref().unwrap();
         let browser = &mut self.artist_browsers[role as usize];
         let artist_sort = match role {
@@ -3431,28 +3524,18 @@ impl App {
         };
         let header = header_slot(ui);
         let mut reset = false;
-        ui.horizontal(|ui| {
-            let clear = !browser.query.is_empty();
-            let width = (ui.available_width() - if clear { 40.0 } else { 0.0 }).max(48.0);
-            reset |= ui
-                .add_sized(
-                    vec2(width, 34.0),
-                    egui::TextEdit::singleline(&mut browser.query)
-                        .hint_text(format!("Search {plural}"))
-                        .char_limit(200)
-                        .id_salt("artists-search"),
-                )
-                .changed();
-            if clear
-                && theme::icon_button(ui, Icon::Close, 30.0, colors.muted, "Clear artist search")
-                    .clicked()
-            {
-                browser.query.clear();
-                reset = true;
-            }
-        });
-        ui.add_space(8.0);
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing.y = 8.0;
+            let width = ui.available_width().clamp(120.0, 360.0);
+            reset |= theme::search_field(
+                ui,
+                &mut browser.query,
+                &format!("Search {plural}"),
+                "artists-search",
+                width,
+            )
+            .changed();
+            ui.add_space(6.0);
             let sort = *artist_sort;
             let name = match sort {
                 ArtistSort::Name => "Name  ↑",
@@ -5523,61 +5606,44 @@ mod header_tests {
     }
 
     #[test]
-    fn the_back_arrow_moves_the_heading_but_not_the_content_below() {
-        let ctx = egui::Context::default();
-        theme::install(&ctx);
-        let input = || egui::RawInput {
-            screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(640.0, 200.0))),
-            ..Default::default()
-        };
-        let mut edges = Vec::new();
-        for inset in [0.0, BACK_SLOT] {
-            let mut output = ctx.run_ui(input(), |ui| {
-                ui.data_mut(|data| data.insert_temp(Id::unique(BACK_INSET), inset));
-                let slot = header_slot(ui);
-                let (content, _) = ui.allocate_exact_size(vec2(100.0, 20.0), Sense::hover());
-                edges.push((slot.left(), content.left()));
-            });
-            output.textures_delta.clear();
-        }
-        let ((title, content), (moved, kept)) = (edges[0], edges[1]);
-        assert_eq!(title, content);
-        assert_eq!(moved, title + BACK_SLOT);
-        assert_eq!(kept, content);
-    }
-
-    #[test]
-    fn the_back_arrow_at_the_page_edge_takes_clicks() {
-        let ctx = egui::Context::default();
-        theme::install(&ctx);
-        let mut clicked = false;
-        let mut frame = |events| {
-            let input = egui::RawInput {
-                screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(640.0, 200.0))),
-                events,
-                ..Default::default()
-            };
-            let mut output = ctx.run_ui(input, |ui| {
-                egui::Frame::new().inner_margin(PAGE_GUTTER).show(ui, |ui| {
-                    let page = ui.max_rect();
-                    clicked |= back_button(ui, page, page.top() + HEADER / 2.0);
-                    ui.allocate_space(ui.available_size());
+    fn toolbar_buttons_click_only_when_enabled() {
+        for enabled in [true, false] {
+            let ctx = egui::Context::default();
+            theme::install(&ctx);
+            let mut clicked = false;
+            let mut frame = |events| {
+                let input = egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(640.0, 200.0))),
+                    events,
+                    ..Default::default()
+                };
+                let mut output = ctx.run_ui(input, |ui| {
+                    clicked |= toolbar_button(
+                        ui,
+                        pos2(40.0, TOOLBAR_LINE),
+                        Icon::Back,
+                        "Back",
+                        "Back",
+                        enabled,
+                        false,
+                    )
+                    .clicked();
                 });
-            });
-            output.textures_delta.clear();
-        };
-        let pos = pos2(PAGE_GUTTER + 4.0, PAGE_GUTTER + HEADER / 2.0);
-        let button = |pressed| egui::Event::PointerButton {
-            pos,
-            button: egui::PointerButton::Primary,
-            pressed,
-            modifiers: egui::Modifiers::NONE,
-        };
-        frame(Vec::new());
-        frame(vec![egui::Event::PointerMoved(pos)]);
-        frame(vec![button(true)]);
-        frame(vec![button(false)]);
-        assert!(clicked);
+                output.textures_delta.clear();
+            };
+            let pos = pos2(40.0, TOOLBAR_LINE);
+            let button = |pressed| egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            };
+            frame(Vec::new());
+            frame(vec![egui::Event::PointerMoved(pos)]);
+            frame(vec![button(true)]);
+            frame(vec![button(false)]);
+            assert_eq!(clicked, enabled);
+        }
     }
 
     #[test]

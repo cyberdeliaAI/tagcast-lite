@@ -212,6 +212,8 @@ struct Settings {
     visualiser: bool,
     /// The chosen audio output by name; `None` follows the system default.
     output_device: Option<String>,
+    /// The sidebar is hidden, leaving the page the whole width.
+    sidebar_hidden: bool,
 }
 
 impl Default for Settings {
@@ -236,6 +238,7 @@ impl Default for Settings {
             lyrics: false,
             visualiser: false,
             output_device: None,
+            sidebar_hidden: false,
         }
     }
 }
@@ -351,6 +354,7 @@ pub enum Action {
     SetAlbumArtistsOnly(bool),
     /// Opens or closes the Now playing view.
     ToggleNowPlaying,
+    ToggleSidebar,
     SetLyrics(bool),
     SetVisualiser(bool),
     /// Plays through the named output, or the system default for `None`.
@@ -1177,6 +1181,7 @@ impl App {
             }
             Action::OpenAccount => self.settings_window.open(appearance::Section::Account),
             Action::ToggleNowPlaying => self.now_open = !self.now_open && !self.mini.active(),
+            Action::ToggleSidebar => self.settings.sidebar_hidden = !self.settings.sidebar_hidden,
             Action::SetLyrics(on) => {
                 self.settings.lyrics = on;
                 if on {
@@ -1382,6 +1387,9 @@ impl App {
             }
             if !self.mini.active() && input.consume_key(command, Key::L) {
                 actions.push(Action::ToggleNowPlaying);
+            }
+            if !self.mini.active() && input.consume_key(command | egui::Modifiers::ALT, Key::S) {
+                actions.push(Action::ToggleSidebar);
             }
             if input.consume_key(command, Key::Comma) {
                 if self.mini.active() {
@@ -1644,21 +1652,23 @@ impl eframe::App for App {
             .show_separator_line(false)
             .frame(theme::panel(colors.bar, Margin::symmetric(16, 10)))
             .show(ui, |ui| self.now_playing(ui, &mut actions));
-        egui::Panel::left("sidebar")
-            .default_size(236.0)
-            .size_range(204.0..=380.0)
-            .resizable(true)
-            .show_separator_line(false)
-            .frame(theme::panel(
-                colors.sidebar,
-                Margin {
-                    left: 12,
-                    right: 12,
-                    top: 14 + top,
-                    bottom: 8,
-                },
-            ))
-            .show(ui, |ui| self.sidebar(ui, &mut actions));
+        if !self.settings.sidebar_hidden {
+            egui::Panel::left("sidebar")
+                .default_size(236.0)
+                .size_range(204.0..=380.0)
+                .resizable(true)
+                .show_separator_line(false)
+                .frame(theme::panel(
+                    colors.sidebar,
+                    Margin {
+                        left: 12,
+                        right: 12,
+                        top: 14 + top,
+                        bottom: 8,
+                    },
+                ))
+                .show(ui, |ui| self.sidebar(ui, &mut actions));
+        }
         // Up next sits beside the page while the page keeps a useful width,
         // and covers the page's right side on a narrow window.
         let queue_frame = theme::panel(
@@ -1687,15 +1697,40 @@ impl eframe::App for App {
             self.player.output.set_scope(scope);
             self.scope_on = scope;
         }
+        // The toolbar runs across the page, beside the sidebar; with the
+        // sidebar hidden on macOS it starts after the window buttons.
+        let background = if self.now_open {
+            self.now_tint()
+        } else {
+            colors.bg
+        };
+        let lights = cfg!(target_os = "macos") && self.settings.sidebar_hidden && top > 0;
+        egui::Panel::top("toolbar")
+            .exact_size(views::TOOLBAR)
+            .resizable(false)
+            .show_separator_line(false)
+            .frame(theme::panel(
+                background,
+                Margin {
+                    left: if lights {
+                        views::WINDOW_BUTTONS as i8
+                    } else {
+                        views::PAGE_GUTTER as i8
+                    },
+                    right: 18,
+                    top: 0,
+                    bottom: 0,
+                },
+            ))
+            .show(ui, |ui| self.toolbar(ui, &mut actions));
         let page = if self.now_open {
-            let tint = self.now_tint();
             egui::CentralPanel::default()
                 .frame(theme::panel(
-                    tint,
+                    background,
                     Margin {
                         left: 32,
                         right: 32,
-                        top: 18 + top,
+                        top: 10,
                         bottom: 24,
                     },
                 ))
@@ -1707,7 +1742,7 @@ impl eframe::App for App {
                     Margin {
                         left: views::PAGE_GUTTER as i8,
                         right: 18,
-                        top: 18 + top,
+                        top: 10,
                         bottom: 0,
                     },
                 ))

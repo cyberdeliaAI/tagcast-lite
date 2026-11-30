@@ -1011,6 +1011,14 @@ fn shortcuts(ui: &mut Ui) {
                 ("Search", vec![with("K"), with("F")]),
                 ("Show or hide Up next", vec![with("U")]),
                 ("Open or close Now playing", vec![with("L")]),
+                (
+                    "Show or hide the sidebar",
+                    vec![with(if cfg!(target_os = "macos") {
+                        "⌥ S"
+                    } else {
+                        "Alt S"
+                    })],
+                ),
                 ("Back", vec!["Esc".to_owned()]),
                 ("Reload library", vec![with("R")]),
                 ("Settings", vec![with(",")]),
