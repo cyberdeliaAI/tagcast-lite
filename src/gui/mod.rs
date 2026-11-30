@@ -196,6 +196,8 @@ struct Settings {
     gapless: bool,
     queue_panel: bool,
     automatic_updates: bool,
+    /// Sort names as if a leading "The" were not there.
+    ignore_the: bool,
 }
 
 impl Default for Settings {
@@ -213,6 +215,7 @@ impl Default for Settings {
             gapless: false,
             queue_panel: false,
             automatic_updates: true,
+            ignore_the: true,
         }
     }
 }
@@ -278,6 +281,9 @@ pub enum Collection {
 /// What a view asks for. Applied after drawing, so views only borrow what they show.
 pub enum Action {
     Go(Page),
+    /// Opens a top-level page from the sidebar. It starts a new history, so
+    /// the back arrow only appears after following a link from there.
+    Show(Page),
     Back,
     /// `shuffle`: `Some(true)` for a Shuffle button, `Some(false)` for Play, `None` keeps the mode.
     Play {
@@ -311,6 +317,7 @@ pub enum Action {
     OpenUpdates,
     CheckUpdates,
     SetAutomaticUpdates(bool),
+    SetIgnoreThe(bool),
     DownloadUpdate,
     InstallUpdate,
 }
@@ -320,6 +327,8 @@ enum Message {
     Connected(Result<Arc<Account>>),
     Cache(Box<Catalog>),
     Library(Result<CatalogUpdate>),
+    /// The same library, sorted again after a sorting setting changed.
+    Resorted(Box<Catalog>),
 }
 
 enum CatalogUpdate {
@@ -407,6 +416,8 @@ pub struct App {
     page: Page,
     history: Vec<Page>,
     query: String,
+    /// What the sidebar search field shows while search results are not on screen.
+    search_draft: String,
     search: Option<(String, Arc<SearchResults>)>,
     search_focus: bool,
     search_all_albums: bool,
@@ -490,6 +501,7 @@ impl App {
             page: Page::Albums,
             history: Vec::new(),
             query: String::new(),
+            search_draft: String::new(),
             search: None,
             search_focus: false,
             search_all_albums: false,
@@ -560,7 +572,7 @@ impl App {
                 }
             });
         }
-        self.catalog = Some(Catalog::new(library));
+        self.catalog = Some(Catalog::with_ignore_the(library, self.settings.ignore_the));
         self.stage = Stage::Ready;
         true
     }
@@ -602,6 +614,7 @@ impl App {
         self.loading = Some(stop.clone());
         let (account, send, ctx) = (account.clone(), self.send.clone(), self.ctx.clone());
         let generation = self.generation;
+        let ignore_the = self.settings.ignore_the;
         let mut stamp = self
             .catalog
             .as_ref()
@@ -613,14 +626,15 @@ impl App {
                 && let Some(cache) = account.cached_library()
             {
                 stamp = Some(cache.stamp());
-                let _ = send.send((generation, Message::Cache(Box::new(Catalog::new(cache)))));
+                let catalog = Catalog::with_ignore_the(cache, ignore_the);
+                let _ = send.send((generation, Message::Cache(Box::new(catalog))));
                 ctx.request_repaint();
             }
             let result = account.library(&stop, stamp).map(|update| match update {
                 LibraryUpdate::Current { premium } => CatalogUpdate::Current { premium },
-                LibraryUpdate::Replaced(library) => {
-                    CatalogUpdate::Replaced(Box::new(Catalog::new(*library)))
-                }
+                LibraryUpdate::Replaced(library) => CatalogUpdate::Replaced(Box::new(
+                    Catalog::with_ignore_the(*library, ignore_the),
+                )),
             });
             let _ = send.send((generation, Message::Library(result)));
             ctx.request_repaint();
@@ -678,6 +692,7 @@ impl App {
                 }
             }
             Message::Cache(catalog) => self.library_ready(*catalog),
+            Message::Resorted(catalog) => self.resorted(*catalog),
             Message::Library(result) => {
                 self.loading = None;
                 match result {
@@ -698,6 +713,44 @@ impl App {
                 }
             }
         }
+    }
+
+    /// Sorts the library again in the background, then swaps it in.
+    fn set_ignore_the(&mut self, ignore: bool) {
+        if self.settings.ignore_the == ignore {
+            return;
+        }
+        self.settings.ignore_the = ignore;
+        let Some(catalog) = &self.catalog else {
+            return;
+        };
+        let library = catalog.library.clone();
+        let (send, ctx, generation) = (self.send.clone(), self.ctx.clone(), self.generation);
+        thread::spawn(move || {
+            let catalog = Catalog::with_ignore_the(library, ignore);
+            let _ = send.send((generation, Message::Resorted(Box::new(catalog))));
+            ctx.request_repaint();
+        });
+    }
+
+    /// Takes a resorted catalog, keeping the page and history.
+    fn resorted(&mut self, catalog: Catalog) {
+        let same = self.catalog.as_ref().is_some_and(|current| {
+            current.library.owner == catalog.library.owner
+                && current.library.stamp() == catalog.library.stamp()
+                && catalog.ignore_the == self.settings.ignore_the
+        });
+        if !same {
+            return;
+        }
+        self.search = None;
+        self.collection_rows = None;
+        self.browse.rows = None;
+        self.browse.album_rows = None;
+        for browser in &mut self.artist_browsers {
+            browser.rows = None;
+        }
+        self.catalog = Some(catalog);
     }
 
     fn library_ready(&mut self, catalog: Catalog) {
@@ -942,6 +995,7 @@ impl App {
                 self.mini.set_on_top(&self.ctx, on_top);
             }
             Action::Go(page) => self.go(page),
+            Action::Show(page) => self.show(page),
             Action::Back => self.back(),
             Action::Play {
                 tracks,
@@ -1038,6 +1092,7 @@ impl App {
             }
             Action::OpenUpdates => self.settings_window.open(appearance::Section::About),
             Action::SetAutomaticUpdates(enabled) => self.settings.automatic_updates = enabled,
+            Action::SetIgnoreThe(ignore) => self.set_ignore_the(ignore),
             Action::CheckUpdates => self.updates.check(&self.ctx),
             Action::DownloadUpdate => self.updates.prepare(&self.ctx),
             Action::InstallUpdate => self.updates.install(&self.ctx),
@@ -1158,6 +1213,15 @@ impl App {
                 _ => {}
             }
         }
+    }
+
+    /// Opens a page from the sidebar and starts a new history there.
+    pub fn show(&mut self, page: Page) {
+        if self.page == Page::Search {
+            self.query.clear();
+        }
+        self.page = page;
+        self.history.clear();
     }
 
     pub fn go(&mut self, page: Page) {
@@ -1525,6 +1589,7 @@ impl App {
         let state = appearance::SettingsState {
             updates: Some(&self.updates),
             automatic_updates: self.settings.automatic_updates,
+            ignore_the: self.settings.ignore_the,
             quality: self.settings.quality(),
             premium: self
                 .catalog
@@ -1669,10 +1734,10 @@ impl App {
         let screen = ctx.content_rect();
         egui::Area::new(egui::Id::unique("toast"))
             .order(egui::Order::Foreground)
-            .anchor(egui::Align2::CENTER_BOTTOM, [0.0, -(86.0 + 18.0)])
+            .anchor(egui::Align2::RIGHT_BOTTOM, [-18.0, -(86.0 + 18.0)])
             .interactable(false)
             .show(ctx, |ui| {
-                ui.set_max_width(screen.width() * 0.6);
+                ui.set_max_width(screen.width() * 0.4);
                 egui::Frame::new()
                     .fill(colors.surface_hi.gamma_multiply(fade))
                     .corner_radius(10)

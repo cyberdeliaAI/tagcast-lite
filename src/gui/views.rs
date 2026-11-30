@@ -1110,8 +1110,16 @@ impl App {
             ui.horizontal(|ui| {
                 let (rect, _) = ui.allocate_exact_size(Vec2::splat(16.0), Sense::hover());
                 paint_icon(ui.painter(), rect, Icon::Search, colors.muted);
-                let clear_width = if self.query.is_empty() { 0.0 } else { 30.0 };
-                let edit = egui::TextEdit::singleline(&mut self.query)
+                // The query shows only while its results are on screen, so
+                // another page never looks filtered. Typing elsewhere starts a new search.
+                let searching = self.page == Page::Search;
+                let text = if searching {
+                    &mut self.query
+                } else {
+                    &mut self.search_draft
+                };
+                let clear_width = if text.is_empty() { 0.0 } else { 30.0 };
+                let edit = egui::TextEdit::singleline(text)
                     .hint_text(RichText::new("Search").color(colors.faint))
                     .frame(egui::Frame::NONE)
                     .margin(egui::Margin::symmetric(2, 6))
@@ -1122,20 +1130,29 @@ impl App {
                     response.request_focus();
                     self.search_focus = false;
                 }
-                if !self.query.is_empty()
-                    && theme::icon_button(ui, Icon::Close, 20.0, colors.muted, "Clear").clicked()
+                let shown = if searching {
+                    &self.query
+                } else {
+                    &self.search_draft
+                };
+                if !shown.is_empty()
+                    && theme::icon_button(ui, Icon::Close, 20.0, colors.muted, "Clear search")
+                        .clicked()
                 {
-                    self.query.clear();
-                    if self.page == Page::Search {
+                    if searching {
+                        self.query.clear();
                         actions.push(Action::Back);
+                    } else {
+                        self.search_draft.clear();
                     }
                 }
                 if response.changed() {
-                    if self.query.trim().is_empty() {
-                        if self.page == Page::Search {
+                    if searching {
+                        if self.query.trim().is_empty() {
                             actions.push(Action::Back);
                         }
-                    } else if self.page != Page::Search {
+                    } else if !self.search_draft.trim().is_empty() {
+                        self.query = std::mem::take(&mut self.search_draft);
                         actions.push(Action::Go(Page::Search));
                     }
                 }
@@ -1213,7 +1230,7 @@ impl App {
                         || matches!((&page, &target),
                             (Page::Artist(role, _), Page::Artists(target_role)) if role == target_role);
                     if nav_item(ui, Some(icon), label, n, selected).clicked() {
-                        actions.push(Action::Go(target));
+                        actions.push(Action::Show(target));
                     }
                 }
                 ui.add_space(14.0);
@@ -1231,7 +1248,7 @@ impl App {
                                 Icon::Playlist
                             };
                             if nav_item(ui, Some(icon), &playlist.title, None, selected).clicked() {
-                                actions.push(Action::Go(Page::Playlist(index)));
+                                actions.push(Action::Show(Page::Playlist(index)));
                             }
                         }
                     }
@@ -1522,7 +1539,17 @@ impl App {
         ui.horizontal(|ui| {
             ui.heading("Up next");
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if ui.button("Close").clicked() {
+                let close = theme::icon_button(
+                    ui,
+                    Icon::Close,
+                    28.0,
+                    theme::colors(ui.ctx()).muted,
+                    "Close Up next",
+                );
+                close.widget_info(|| {
+                    egui::WidgetInfo::labeled(egui::Role::Button, true, "Close Up next")
+                });
+                if close.clicked() {
                     actions.push(Action::ToggleQueuePanel);
                 }
                 if self.preview_scroll.browsing {
@@ -3006,6 +3033,9 @@ impl App {
         let duration = snapshot
             .duration
             .or_else(|| entry.map(|e| e.track.seconds).filter(|s| *s > 0.0));
+        // The total shows the length the track lists show. The stream's own
+        // length can differ by a second and still drives the bar.
+        let listed = entry.map(|e| e.track.seconds).filter(|s| *s > 0.0);
         let position = self.seeking.map_or(snapshot.position, |(target, _)| target);
         let can_seek = has_track
             && duration.is_some()
@@ -3031,7 +3061,7 @@ impl App {
         ui.painter().text(
             pos2(bar.right() + 10.0, y),
             Align2::LEFT_CENTER,
-            match (has_track, duration) {
+            match (has_track, listed.or(duration)) {
                 (true, Some(d)) => format_time(d),
                 (true, None) => "–:––".into(),
                 _ => String::new(),
