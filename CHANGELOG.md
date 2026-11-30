@@ -1,5 +1,23 @@
 # Changelog
 
+## 0.5.0
+
+A redesign of the whole player.
+
+- **Sidebar.** Library and Listen stay in place while your playlists scroll. There is one Artists item, with **Only album artists** on the Artists page. Playlists show their cover or a colour of their own. Drag the sidebar's edge to resize it, or hide it with the button at its top (⌥⌘S).
+- **Toolbar.** Back now sits at the top of the window. While music plays, the button beside it opens Now playing.
+- **Now playing.** Click the cover in the player bar or the toolbar button, or press ⌘L, for a large cover on a colour taken from it and the next songs beside it. Turn on **Lyrics from LRCLIB** in Settings → Playback for lyrics that follow the music. Only then does Lite send the song's title, artist, album and length to lrclib.net. An optional visualiser is there too.
+- **Up next.** The panel shows the song playing and what follows. Drag songs to reorder them, remove one, or clear the rest. On a narrow window the panel covers the page; Esc closes it.
+- **Albums.** Headings per letter or year with a jump index on the right, small, medium and large covers, titles on two lines, and a separate button for the sort direction. Artists have round pictures in a denser grid.
+- **Album and playlist pages.** A larger cover and title. Album pages list the release year, format, length, upload date and rating beside the songs, with more albums by the same artist. Long playlist titles wrap instead of being cut off.
+- **Songs.** The playing song shows moving bars. Hover a song for play, a star and more. Notes such as "(2010 Remaster)" are dimmed. Drag column edges to resize them, right-click the header to choose columns, and see the year in playlists. Songs shows album covers.
+- **Favourites.** Star the playing song in the player bar, or any song in a list, to keep it in Favourites on this computer.
+- **Search.** Tabs for artists, albums, songs and playlists, a top result, and a "via album artist" mark for songs found that way. The Songs tab loads more as you scroll.
+- **Player bar.** The format pill shows the source, such as FLAC 16/44.1, and opens the streaming quality menu.
+- **Settings.** Choose the audio output, pick a theme from preview tiles, and edit themes with hex values and contrast warnings. Share themes as JSON.
+- **Sorting.** Names that start with "The", quotes or other punctuation sort by the name itself. You can turn off ignoring "The" in Settings → Account.
+- **Keyboard.** Every control shows a focus ring, Space and the arrow keys act on the focused control, and tabbing scrolls controls into view.
+
 ## 0.4.0
 
 - **Windows startup.** Double-clicking `tagcast-player.exe` now opens just the player window. Command-line options such as `--version` still work.
