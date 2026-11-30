@@ -1267,17 +1267,19 @@ pub(super) const PAGE_GUTTER: f32 = 26.0;
 /// The band at the top of the window with the sidebar, back and Now playing
 /// buttons. On macOS it shares the title bar with the window buttons.
 pub(super) const TOOLBAR: f32 = if cfg!(target_os = "macos") {
-    32.0
-} else {
     40.0
-};
-/// The vertical centre of the toolbar buttons, from the top of the window:
-/// level with the macOS window buttons.
-const TOOLBAR_LINE: f32 = if cfg!(target_os = "macos") {
-    14.0
 } else {
-    20.0
+    44.0
 };
+/// The vertical centre of the toolbar buttons, from the top of the window.
+const TOOLBAR_LINE: f32 = if cfg!(target_os = "macos") {
+    20.0
+} else {
+    22.0
+};
+/// Where the first toolbar button starts, after the sidebar's edge and
+/// clear of its resize handle.
+pub(super) const TOOLBAR_START: f32 = 6.0;
 /// Room the macOS window buttons take at the left of the toolbar when the
 /// sidebar is hidden.
 pub(super) const WINDOW_BUTTONS: f32 = 78.0;
@@ -1310,8 +1312,9 @@ fn toolbar_button(
         Color32::TRANSPARENT
     };
     ui.painter().rect_filled(rect, CornerRadius::same(8), fill);
+    // Clearly fainter than a button that does something.
     let ink = if !enabled {
-        colors.faint
+        colors.faint.gamma_multiply(0.4)
     } else if pressed {
         colors.accent_text
     } else if hovered {
@@ -2165,11 +2168,11 @@ impl App {
         let top = ui.max_rect();
         let center = if cfg!(target_os = "macos") {
             pos2(
-                top.right() - 12.0,
+                top.right() - 8.0,
                 ui.ctx().content_rect().top() + TOOLBAR_LINE,
             )
         } else {
-            pos2(top.right() - 12.0, top.top() + 18.0)
+            pos2(top.right() - 8.0, top.top() + 18.0)
         };
         let tip = sidebar_tip(false);
         if toolbar_button(ui, center, Icon::Sidebar, "Hide sidebar", tip, true, false).clicked() {

@@ -1715,7 +1715,7 @@ impl eframe::App for App {
                     left: if lights {
                         views::WINDOW_BUTTONS as i8
                     } else {
-                        views::PAGE_GUTTER as i8
+                        views::TOOLBAR_START as i8
                     },
                     right: 18,
                     top: 0,
