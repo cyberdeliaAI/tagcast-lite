@@ -14,6 +14,8 @@ pub struct Listening {
     pub queue: Option<SavedQueue>,
     pub recent: Vec<u64>,
     pub albums: Vec<u64>,
+    /// Songs starred in the player bar, kept on this computer only.
+    pub tracks: Vec<u64>,
 }
 
 impl Listening {
@@ -30,6 +32,7 @@ impl Listening {
         let mut data: Self = serde_json::from_reader(BufReader::new(file)).unwrap_or_default();
         data.recent.truncate(HISTORY_LIMIT);
         data.albums.truncate(10_000);
+        data.tracks.truncate(10_000);
         data
     }
 
@@ -48,6 +51,14 @@ impl Listening {
             self.albums.remove(index);
         } else if self.albums.len() < 10_000 {
             self.albums.push(album);
+        }
+    }
+
+    pub fn toggle_track(&mut self, track: u64) {
+        if let Some(index) = self.tracks.iter().position(|id| *id == track) {
+            self.tracks.remove(index);
+        } else if self.tracks.len() < 10_000 {
+            self.tracks.push(track);
         }
     }
 }

@@ -198,6 +198,8 @@ struct Settings {
     automatic_updates: bool,
     /// Sort names as if a leading "The" were not there.
     ignore_the: bool,
+    /// The Artists page lists album artists only, instead of everyone on a track.
+    album_artists_only: bool,
 }
 
 impl Default for Settings {
@@ -216,9 +218,13 @@ impl Default for Settings {
             queue_panel: false,
             automatic_updates: true,
             ignore_the: true,
+            album_artists_only: false,
         }
     }
 }
+
+/// The Up next panel's starting width.
+const QUEUE_WIDTH: f32 = 320.0;
 
 pub const QUALITIES: [Quality; 6] = [
     Quality::K128,
@@ -298,6 +304,11 @@ pub enum Action {
     QueueJump(usize),
     QueueRemove(usize),
     QueueClear,
+    /// Moves an upcoming entry; `to` is its index afterwards.
+    QueueMove {
+        from: usize,
+        to: usize,
+    },
     TogglePlay,
     Next,
     Previous,
@@ -309,6 +320,8 @@ pub enum Action {
     Reload,
     SignOut,
     ToggleFavourite(u64),
+    /// Stars or unstars a song on this computer.
+    ToggleFavouriteTrack(u64),
     ToggleGapless,
     RecoverOutput,
     ToggleQueuePanel,
@@ -318,6 +331,9 @@ pub enum Action {
     CheckUpdates,
     SetAutomaticUpdates(bool),
     SetIgnoreThe(bool),
+    SetAlbumArtistsOnly(bool),
+    OpenAccount,
+    AskSignOut,
     DownloadUpdate,
     InstallUpdate,
 }
@@ -332,7 +348,7 @@ enum Message {
 }
 
 enum CatalogUpdate {
-    Current { premium: bool },
+    Current { premium: bool, username: String },
     Replaced(Box<Catalog>),
 }
 
@@ -400,7 +416,8 @@ pub struct App {
     audio_error: Option<String>,
     queue: Queue,
     queue_scroll: queue_scroll::QueueScroll,
-    preview_scroll: queue_scroll::QueueScroll,
+    /// Up next is open over the page because the window is too narrow to dock it.
+    queue_overlay: bool,
     listening: listening::Listening,
     listening_owner: String,
     listening_writer: listening::Writer,
@@ -485,7 +502,7 @@ impl App {
             audio_error,
             queue: Queue::default(),
             queue_scroll: Default::default(),
-            preview_scroll: Default::default(),
+            queue_overlay: false,
             listening: listening::Listening::default(),
             listening_owner: String::new(),
             listening_writer: listening::Writer::new(),
@@ -553,6 +570,7 @@ impl App {
         };
         library.owner = "1".into();
         library.premium = true;
+        library.username = "listener".into();
         if let Ok(server) = std::env::var("TAGCAST_PLAYER_FIXTURE_ART") {
             library.fixture_artwork_server(&server);
         }
@@ -631,7 +649,9 @@ impl App {
                 ctx.request_repaint();
             }
             let result = account.library(&stop, stamp).map(|update| match update {
-                LibraryUpdate::Current { premium } => CatalogUpdate::Current { premium },
+                LibraryUpdate::Current { premium, username } => {
+                    CatalogUpdate::Current { premium, username }
+                }
                 LibraryUpdate::Replaced(library) => CatalogUpdate::Replaced(Box::new(
                     Catalog::with_ignore_the(*library, ignore_the),
                 )),
@@ -654,7 +674,6 @@ impl App {
         self.player.stop();
         self.queue.clear();
         self.queue_scroll.resume();
-        self.preview_scroll.resume();
         self.ordered_album = false;
         self.catalog = None;
         self.source = None;
@@ -697,9 +716,10 @@ impl App {
                 self.loading = None;
                 match result {
                     Ok(CatalogUpdate::Replaced(catalog)) => self.library_ready(*catalog),
-                    Ok(CatalogUpdate::Current { premium }) => {
+                    Ok(CatalogUpdate::Current { premium, username }) => {
                         if let Some(catalog) = &mut self.catalog {
                             catalog.library.premium = premium;
+                            catalog.library.username = username;
                         }
                         self.library_error = None;
                     }
@@ -764,7 +784,6 @@ impl App {
             self.player.stop();
             self.queue.clear();
             self.queue_scroll.resume();
-            self.preview_scroll.resume();
             self.ordered_album = false;
             self.browse = Browse::default();
             self.artist_browsers = Default::default();
@@ -982,6 +1001,7 @@ impl App {
                 | Action::QueueJump(_)
                 | Action::QueueRemove(_)
                 | Action::QueueClear
+                | Action::QueueMove { .. }
                 | Action::Next
                 | Action::Previous
                 | Action::SetShuffle(_)
@@ -1014,7 +1034,6 @@ impl App {
                     });
                 let tracks = self.tracks(&tracks);
                 self.queue_scroll.resume();
-                self.preview_scroll.resume();
                 if self
                     .queue
                     .replace(tracks, start, self.settings.shuffle)
@@ -1028,7 +1047,6 @@ impl App {
                 let was_empty = self.queue.is_empty();
                 if was_empty {
                     self.queue_scroll.resume();
-                    self.preview_scroll.resume();
                 }
                 let tracks = self.tracks(&tracks);
                 self.queue.add(tracks, next);
@@ -1058,6 +1076,9 @@ impl App {
                 }
             }
             Action::QueueClear => self.queue.clear_upcoming(),
+            Action::QueueMove { from, to } => {
+                self.queue.move_upcoming(from, to);
+            }
             Action::TogglePlay => self.toggle_play(),
             Action::Next => self.next(true),
             Action::Previous => self.previous(),
@@ -1093,6 +1114,14 @@ impl App {
             Action::OpenUpdates => self.settings_window.open(appearance::Section::About),
             Action::SetAutomaticUpdates(enabled) => self.settings.automatic_updates = enabled,
             Action::SetIgnoreThe(ignore) => self.set_ignore_the(ignore),
+            Action::SetAlbumArtistsOnly(only) => {
+                self.settings.album_artists_only = only;
+                if matches!(self.page, Page::Artists(_)) {
+                    self.page = Page::Artists(self.artist_role());
+                }
+            }
+            Action::OpenAccount => self.settings_window.open(appearance::Section::Account),
+            Action::AskSignOut => self.settings_window.open_sign_out(),
             Action::CheckUpdates => self.updates.check(&self.ctx),
             Action::DownloadUpdate => self.updates.prepare(&self.ctx),
             Action::InstallUpdate => self.updates.install(&self.ctx),
@@ -1119,6 +1148,11 @@ impl App {
                 if self.listening.albums.len() == count {
                     self.listening.toggle_album(album);
                 }
+                self.collection_rows = None;
+                self.mark_listening();
+            }
+            Action::ToggleFavouriteTrack(track) => {
+                self.listening.toggle_track(track);
                 self.collection_rows = None;
                 self.mark_listening();
             }
@@ -1254,16 +1288,21 @@ impl App {
         let mut actions = Vec::new();
         let typing = ctx.egui_wants_keyboard_input();
         let focused = ctx.memory(|memory| memory.focused().is_some());
+        // An open menu closes on Escape by itself.
+        let menu_open = egui::Popup::is_any_open(ctx);
         ctx.input_mut(|input| {
             let command = egui::Modifiers::COMMAND;
             if input.consume_key(egui::Modifiers::COMMAND | egui::Modifiers::SHIFT, Key::M) {
                 actions.push(Action::ToggleMiniPlayer);
             }
-            if input.consume_key(command, Key::F) {
+            if input.consume_key(command, Key::F) || input.consume_key(command, Key::K) {
                 if self.mini.active() {
                     actions.push(Action::ToggleMiniPlayer);
                 }
                 self.search_focus = true;
+            }
+            if !self.mini.active() && input.consume_key(command, Key::U) {
+                actions.push(Action::ToggleQueuePanel);
             }
             if input.consume_key(command, Key::Comma) {
                 if self.mini.active() {
@@ -1302,9 +1341,12 @@ impl App {
             if input.consume_key(command, Key::ArrowDown) {
                 self.settings.volume = (self.settings.volume - 0.05).max(0.0);
             }
-            if input.consume_key(egui::Modifiers::NONE, Key::Escape) {
+            if !menu_open && input.consume_key(egui::Modifiers::NONE, Key::Escape) {
                 actions.push(if self.mini.active() {
                     Action::ToggleMiniPlayer
+                } else if self.queue_overlay {
+                    // Up next covers the page on a narrow window: close it first.
+                    Action::ToggleQueuePanel
                 } else {
                     Action::Back
                 });
@@ -1521,8 +1563,9 @@ impl eframe::App for App {
             .frame(theme::panel(colors.bar, Margin::symmetric(16, 10)))
             .show(ui, |ui| self.now_playing(ui, &mut actions));
         egui::Panel::left("sidebar")
-            .exact_size(228.0)
-            .resizable(false)
+            .default_size(236.0)
+            .size_range(204.0..=380.0)
+            .resizable(true)
             .show_separator_line(false)
             .frame(theme::panel(
                 colors.sidebar,
@@ -1530,26 +1573,33 @@ impl eframe::App for App {
                     left: 12,
                     right: 12,
                     top: 14 + top,
-                    bottom: 5,
+                    bottom: 8,
                 },
             ))
             .show(ui, |ui| self.sidebar(ui, &mut actions));
-        if self.settings.queue_panel && self.page != Page::Queue && ui.available_width() >= 680.0 {
+        // Up next sits beside the page while the page keeps a useful width,
+        // and covers the page's right side on a narrow window.
+        let queue_frame = theme::panel(
+            colors.sidebar,
+            Margin {
+                left: 14,
+                right: 14,
+                top: 14 + top,
+                bottom: 14,
+            },
+        );
+        let show_queue = self.settings.queue_panel && self.page != Page::Queue;
+        let docked = show_queue && ui.available_width() >= QUEUE_WIDTH + 640.0;
+        self.queue_overlay = show_queue && !docked;
+        if docked {
             egui::Panel::right("queue-preview")
-                .default_size(236.0)
+                .default_size(QUEUE_WIDTH)
+                .size_range(280.0..=440.0)
                 .resizable(true)
-                .frame(theme::panel(
-                    colors.sidebar,
-                    Margin {
-                        left: 12,
-                        right: 12,
-                        top: 14 + top,
-                        bottom: 14,
-                    },
-                ))
+                .frame(queue_frame)
                 .show(ui, |ui| self.queue_preview(ui, &mut actions));
         }
-        egui::CentralPanel::default()
+        let page = egui::CentralPanel::default()
             .frame(theme::panel(
                 colors.bg,
                 Margin {
@@ -1559,7 +1609,32 @@ impl eframe::App for App {
                     bottom: 0,
                 },
             ))
-            .show(ui, |ui| self.main(ui, &mut actions));
+            .show(ui, |ui| self.main(ui, &mut actions))
+            .response
+            .rect;
+        if self.queue_overlay {
+            let width = QUEUE_WIDTH.min(page.width() - 24.0).max(240.0);
+            let rect =
+                egui::Rect::from_min_max(egui::pos2(page.right() - width, page.top()), page.max);
+            egui::Area::new(egui::Id::unique("queue-overlay"))
+                .order(egui::Order::Middle)
+                .fixed_pos(rect.min)
+                .show(&ctx, |ui| {
+                    queue_frame
+                        .shadow(egui::Shadow {
+                            offset: [-6, 0],
+                            blur: 24,
+                            spread: 0,
+                            color: egui::Color32::from_black_alpha(90),
+                        })
+                        .show(ui, |ui| {
+                            let margin = queue_frame.total_margin().sum();
+                            ui.set_min_size(rect.size() - margin);
+                            ui.set_max_size(rect.size() - margin);
+                            self.queue_preview(ui, &mut actions);
+                        });
+                });
+        }
         self.toast(&ctx);
         self.show_settings(&ctx, &mut actions);
         for action in actions {
@@ -1588,6 +1663,15 @@ enum SignInAction {
 }
 
 impl App {
+    /// Which artists the Artists page lists.
+    pub(super) fn artist_role(&self) -> ArtistRole {
+        if self.settings.album_artists_only {
+            ArtistRole::Album
+        } else {
+            ArtistRole::Track
+        }
+    }
+
     fn show_settings(&mut self, ctx: &egui::Context, actions: &mut Vec<Action>) {
         let state = appearance::SettingsState {
             updates: Some(&self.updates),

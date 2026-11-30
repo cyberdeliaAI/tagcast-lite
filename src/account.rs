@@ -263,7 +263,7 @@ pub struct LibraryStamp {
 }
 
 pub enum LibraryUpdate {
-    Current { premium: bool },
+    Current { premium: bool, username: String },
     Replaced(Box<Library>),
 }
 
@@ -519,6 +519,7 @@ impl Account {
             combined: truth(&user["preferences"]["combine_sets"]),
         };
         let premium = truth(&user["premium"]);
+        let username = tidy(&scalar(&user["username"]));
         // A verified status belongs to the same authenticated connection. Bind
         // future offline metadata to that identity without replacing credentials.
         self.session.publish(|| {
@@ -530,7 +531,7 @@ impl Account {
             Ok(())
         })?;
         if !stamp.revision.is_empty() && known.as_ref() == Some(&stamp) {
-            return Ok(LibraryUpdate::Current { premium });
+            return Ok(LibraryUpdate::Current { premium, username });
         }
         let data = self.read_api(stop, "library")?;
         let mut library = Library::parse_view(&data, stamp.combined)?;
@@ -540,6 +541,7 @@ impl Account {
         library.owner = stamp.owner;
         library.revision = stamp.revision;
         library.premium = premium;
+        library.username = username;
         if stop.is_cancelled() {
             return Err(Failure::Cancelled);
         }
@@ -812,6 +814,9 @@ pub struct Library {
     format: u32,
     pub owner: String,
     pub premium: bool,
+    /// The iBroadcast username, shown on the account button.
+    #[serde(default)]
+    pub username: String,
     pub expires: String,
     #[serde(default)]
     artwork_server: String,

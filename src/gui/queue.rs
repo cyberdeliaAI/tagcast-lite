@@ -204,6 +204,19 @@ impl Queue {
         }
     }
 
+    /// Moves an upcoming entry to another upcoming place. `to` is its index
+    /// afterwards. The playing entry and the ones before it stay put.
+    pub fn move_upcoming(&mut self, from: usize, to: usize) -> bool {
+        let first = self.current.map_or(0, |c| c + 1);
+        let range = first..self.items.len();
+        if from == to || !range.contains(&from) || !range.contains(&to) {
+            return false;
+        }
+        let entry = self.items.remove(from);
+        self.items.insert(to, entry);
+        true
+    }
+
     pub fn clear(&mut self) {
         self.items.clear();
         self.current = None;
@@ -395,5 +408,19 @@ mod tests {
         assert_eq!(queue.advance(true), Some(0));
         queue.clear_upcoming();
         assert_eq!(ids(&queue), [3]);
+    }
+
+    #[test]
+    fn moving_reorders_upcoming_entries_only() {
+        let mut queue = Queue::default();
+        queue.replace(tracks(&[1, 2, 3, 4, 5]), Some(1), false);
+        assert!(queue.move_upcoming(4, 2));
+        assert_eq!(ids(&queue), [1, 2, 5, 3, 4]);
+        assert_eq!(queue.current, Some(1));
+        assert!(!queue.move_upcoming(1, 3), "the playing entry stays");
+        assert!(!queue.move_upcoming(3, 0), "history stays");
+        assert!(!queue.move_upcoming(2, 5), "past the end");
+        assert!(queue.move_upcoming(2, 4));
+        assert_eq!(ids(&queue), [1, 2, 3, 4, 5]);
     }
 }
