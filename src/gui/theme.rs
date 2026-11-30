@@ -674,19 +674,43 @@ fn arc(painter: &egui::Painter, center: Pos2, radius: f32, from: f32, to: f32, s
     painter.add(Shape::line(points, stroke));
 }
 
-/// Draw outside the control so keyboard focus remains distinct from its fill and selection.
+/// Gap between a control and its focus ring.
+pub const FOCUS_OFFSET: f32 = 2.0;
+
+/// A 2-point ring in the link colour, 2 points outside the control, so
+/// keyboard focus stays distinct from its fill and selection.
 pub(super) fn focus_ring(ui: &Ui, response: &Response, rect: Rect, radius: CornerRadius) {
     if response.has_focus() && response.enabled() {
+        let grow = FOCUS_OFFSET as u8;
+        let radius = CornerRadius {
+            nw: radius.nw.saturating_add(grow),
+            ne: radius.ne.saturating_add(grow),
+            sw: radius.sw.saturating_add(grow),
+            se: radius.se.saturating_add(grow),
+        };
         ui.painter().rect_stroke(
-            rect,
+            rect.expand(FOCUS_OFFSET),
             radius,
-            Stroke::new(2.0, colors(ui.ctx()).text),
+            Stroke::new(2.0, colors(ui.ctx()).accent_text),
             StrokeKind::Outside,
         );
     }
 }
 
-/// A round, borderless icon button.
+/// The focus ring for controls that touch their neighbours, such as rows.
+/// It sits inside the control, where the next row cannot cover it.
+pub(super) fn focus_ring_inside(ui: &Ui, response: &Response, rect: Rect, radius: CornerRadius) {
+    if response.has_focus() && response.enabled() {
+        ui.painter().rect_stroke(
+            rect,
+            radius,
+            Stroke::new(2.0, colors(ui.ctx()).accent_text),
+            StrokeKind::Inside,
+        );
+    }
+}
+
+/// A borderless icon button. `tip` is its tooltip and accessible name.
 pub fn icon_button(ui: &mut Ui, icon: Icon, size: f32, color: Color32, tip: &str) -> Response {
     let colors = colors(ui.ctx());
     let (rect, response) = ui.allocate_exact_size(Vec2::splat(size), Sense::click());
@@ -702,15 +726,13 @@ pub fn icon_button(ui: &mut Ui, icon: Icon, size: f32, color: Color32, tip: &str
         } else {
             color
         };
+        let radius = CornerRadius::same(8);
         if response.hovered() && ui.is_enabled() {
-            ui.painter().circle_filled(
-                rect.center(),
-                size * 0.5,
-                colors.surface_hi.gamma_multiply(0.8),
-            );
+            ui.painter()
+                .rect_filled(rect, radius, colors.surface_hi.gamma_multiply(0.8));
         }
         paint_icon(ui.painter(), rect.shrink(size * 0.22), icon, color);
-        focus_ring(ui, &response, rect, CornerRadius::same((size / 2.0) as u8));
+        focus_ring(ui, &response, rect, radius);
     }
     if tip.is_empty() {
         response
@@ -720,6 +742,90 @@ pub fn icon_button(ui: &mut Ui, icon: Icon, size: f32, color: Color32, tip: &str
 }
 
 pub const PILL_HEIGHT: f32 = 34.0;
+
+/// A toolbar chip: one choice among several, or a filter. The selected chip
+/// is filled with the accent; the others are outlined.
+pub fn chip(ui: &mut Ui, text: &str, selected: bool) -> Response {
+    let colors = colors(ui.ctx());
+    let ink = if selected {
+        colors.on_accent
+    } else {
+        colors.text
+    };
+    let galley = ui
+        .painter()
+        .layout_no_wrap(text.to_owned(), regular(Size::BODY), ink);
+    let size = vec2((galley.size().x + 28.0).max(64.0), 32.0);
+    let (rect, response) = ui.allocate_exact_size(size, Sense::click());
+    let enabled = ui.is_enabled();
+    response
+        .widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, enabled, selected, text));
+    if ui.is_rect_visible(rect) {
+        let hovered = enabled && response.hovered();
+        let radius = CornerRadius::same(8);
+        let fill = match (selected, hovered) {
+            (true, true) => colors.accent_hi,
+            (true, false) => colors.accent,
+            (false, true) => colors.surface_hi,
+            (false, false) => colors.surface,
+        };
+        let painter = ui.painter();
+        painter.rect_filled(rect, radius, fill);
+        if !selected {
+            painter.rect_stroke(
+                rect,
+                radius,
+                Stroke::new(1.0, colors.line),
+                StrokeKind::Inside,
+            );
+        }
+        painter.galley(rect.center() - galley.size() / 2.0, galley, ink);
+        focus_ring(ui, &response, rect, radius);
+    }
+    response.on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+
+/// A small rounded label that leads somewhere, such as a genre. Long text
+/// ends in an ellipsis and the tooltip shows it in full.
+pub fn tag(ui: &mut Ui, text: &str) -> Response {
+    let colors = colors(ui.ctx());
+    let galley = line(
+        ui.painter(),
+        text,
+        regular(Size::SMALL),
+        colors.accent_text,
+        220.0,
+    );
+    let size = vec2(galley.size().x + 22.0, 26.0);
+    let (rect, response) = ui.allocate_exact_size(size, Sense::click());
+    let enabled = ui.is_enabled();
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Link, enabled, text));
+    if ui.is_rect_visible(rect) {
+        let radius = CornerRadius::same(13);
+        let fill = if enabled && response.hovered() {
+            colors.surface_hi
+        } else {
+            colors.surface
+        };
+        let painter = ui.painter();
+        painter.rect_filled(rect, radius, fill);
+        painter.rect_stroke(
+            rect,
+            radius,
+            Stroke::new(1.0, colors.line),
+            StrokeKind::Inside,
+        );
+        painter.galley(
+            rect.center() - galley.size() / 2.0,
+            galley,
+            colors.accent_text,
+        );
+        focus_ring(ui, &response, rect, radius);
+    }
+    response
+        .on_hover_cursor(egui::CursorIcon::PointingHand)
+        .on_hover_text(text)
+}
 
 /// A pill-shaped button with an optional icon.
 pub fn pill(ui: &mut Ui, icon: Option<Icon>, text: &str, primary: bool) -> Response {
@@ -737,6 +843,14 @@ pub fn pill(ui: &mut Ui, icon: Option<Icon>, text: &str, primary: bool) -> Respo
     let icon_w = if icon.is_some() { 20.0 } else { 0.0 };
     let size = vec2(galley.size().x + icon_w + 30.0, PILL_HEIGHT);
     let (rect, response) = ui.allocate_exact_size(size, Sense::click());
+    let enabled = ui.is_enabled();
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, text));
+    focus_ring(
+        ui,
+        &response,
+        rect,
+        CornerRadius::same((PILL_HEIGHT / 2.0) as u8),
+    );
     if ui.is_rect_visible(rect) {
         let hovered = response.hovered() && ui.is_enabled();
         let fill = match (primary, hovered) {
@@ -1035,5 +1149,49 @@ pub fn cover(
             let inner = Rect::from_center_size(rect.center(), Vec2::splat(rect.width() * 0.34));
             paint_icon(painter, inner, Icon::Note, base.gamma_multiply(0.9));
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Draws one frame and returns every widget's accessible name and selection.
+    fn names(add: impl FnMut(&mut Ui)) -> Vec<(String, Option<bool>)> {
+        let ctx = egui::Context::default();
+        install(&ctx);
+        ctx.enable_accesskit();
+        let mut add = add;
+        let mut output = ctx.run_ui(egui::RawInput::default(), |ui| add(ui));
+        output.textures_delta.clear();
+        output
+            .platform_output
+            .accesskit_update
+            .into_iter()
+            .flat_map(|update| update.nodes)
+            .filter_map(|(_, node)| {
+                let name = node.label()?.to_owned();
+                // egui reports a widget's selection as its toggled state.
+                let selected = node
+                    .toggled()
+                    .map(|state| state == egui::accesskit::Toggled::True);
+                Some((name, selected))
+            })
+            .collect()
+    }
+
+    #[test]
+    fn chips_and_tags_have_names_and_chips_report_their_choice() {
+        let found = names(|ui| {
+            chip(ui, "Year", true);
+            chip(ui, "Title", false);
+            tag(ui, "Indie Pop/Folk");
+            icon_button(ui, Icon::Close, 28.0, Color32::WHITE, "Close Up next");
+        });
+        let state = |name: &str| found.iter().find(|(n, _)| n == name).map(|(_, s)| *s);
+        assert_eq!(state("Year"), Some(Some(true)));
+        assert_eq!(state("Title"), Some(Some(false)));
+        assert!(state("Indie Pop/Folk").is_some());
+        assert!(state("Close Up next").is_some());
     }
 }

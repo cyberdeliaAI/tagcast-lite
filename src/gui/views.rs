@@ -179,9 +179,19 @@ fn track_row(
 ) {
     let colors = theme::colors(ui.ctx());
     let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), ROW), Sense::click());
+    let enabled = ui.is_enabled();
+    response.widget_info(|| {
+        let name = if style.artist && !track.artist.is_empty() {
+            format!("{}, {}", track.title, catalog::artist_label(&track.artist))
+        } else {
+            track.title.clone()
+        };
+        egui::WidgetInfo::selected(egui::Role::Row, enabled, state.selected, name)
+    });
     if !ui.is_rect_visible(rect) {
         return;
     }
+    theme::focus_ring_inside(ui, &response, rect, CornerRadius::same(6));
     let id = ui.scope_id().with(("track-row", row));
     let hovered = ui.rect_contains_pointer(rect) || response.context_menu_opened();
     let cols = Columns::new(rect.left() + 8.0, rect.width() - 16.0, style);
@@ -211,6 +221,9 @@ fn track_row(
         paint_icon(&painter, icon_rect, Icon::Bars, colors.accent_text);
     } else if hovered {
         let play = ui.interact(number_rect, id.with("play"), Sense::click());
+        play.widget_info(|| {
+            egui::WidgetInfo::labeled(egui::Role::Button, enabled, format!("Play {}", track.title))
+        });
         paint_icon(
             &painter,
             icon_rect,
@@ -545,7 +558,18 @@ fn album_tile(
     let album = &catalog.albums[album_index];
     let id = ui.scope_id().with(("album-tile", album.id));
     let response = ui.interact(rect, id, Sense::click());
+    let enabled = ui.is_enabled();
+    response.widget_info(|| {
+        let name = if album.artist.is_empty() {
+            album.name.clone()
+        } else {
+            format!("{} by {}", album.name, album.artist)
+        };
+        egui::WidgetInfo::labeled(egui::Role::Button, enabled, name)
+    });
+    theme::focus_ring(ui, &response, rect, CornerRadius::same(8));
     let hovered = ui.rect_contains_pointer(rect);
+    let mut played = false;
     let cover_rect = Rect::from_min_size(rect.min, Vec2::splat(rect.width()));
     let texture = art
         .get(album.artwork, ArtSize::Grid, &catalog.library)
@@ -605,11 +629,17 @@ fn album_tile(
             Icon::Play,
             theme::control_ink(colors.on_accent, fill),
         );
+        play.widget_info(|| {
+            egui::WidgetInfo::labeled(egui::Role::Button, enabled, format!("Play {}", album.name))
+        });
         if play.on_hover_text("Play").clicked() {
             events.push(TileEvent::Play(album_index, false));
-        } else if response.clicked() {
-            events.push(TileEvent::Open(album_index));
+            played = true;
         }
+    }
+    // Enter on a focused tile opens it too, without a pointer over it.
+    if !played && response.clicked() {
+        events.push(TileEvent::Open(album_index));
     }
     response
         .on_hover_cursor(CursorIcon::PointingHand)
@@ -853,6 +883,12 @@ fn back_button(ui: &mut Ui, page: Rect, line: f32) -> bool {
     let rect = Rect::from_center_size(centre, vec2(32.0, HEADER));
     let response = ui.interact(rect, Id::unique("page-back"), Sense::click());
     response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "Back"));
+    theme::focus_ring(
+        ui,
+        &response,
+        Rect::from_center_size(centre, Vec2::splat(28.0)),
+        CornerRadius::same(8),
+    );
     if response.hovered() {
         ui.painter()
             .circle_filled(centre, 14.0, colors.surface_hi.gamma_multiply(0.8));
@@ -1414,14 +1450,7 @@ impl App {
         let header = header_slot(ui);
         ui.horizontal(|ui| {
             for kind in [BrowseKind::Genres, BrowseKind::Tags, BrowseKind::Years] {
-                if ui
-                    .add(
-                        egui::Button::new(kind.label())
-                            .selected(browse.kind == kind)
-                            .min_size(vec2(74.0, 32.0)),
-                    )
-                    .clicked()
-                {
+                if theme::chip(ui, kind.label(), browse.kind == kind).clicked() {
                     browse.kind = kind;
                 }
             }
@@ -1786,12 +1815,7 @@ impl App {
                     AlbumSort::Rating => "iBroadcast album rating. Click again to reverse.",
                     AlbumSort::Random => "Click to shuffle the order of albums.",
                 };
-                if ui
-                    .add(
-                        egui::Button::new(label)
-                            .selected(active)
-                            .min_size(vec2(74.0, 32.0)),
-                    )
+                if theme::chip(ui, &label, active)
                     .on_hover_text(help)
                     .clicked()
                 {
@@ -1922,12 +1946,7 @@ impl App {
                 ArtistSort::ReverseName => "Name  ↓",
                 ArtistSort::Random => "Name",
             };
-            if ui
-                .add(
-                    egui::Button::new(name)
-                        .selected(sort != ArtistSort::Random)
-                        .min_size(vec2(82.0, 32.0)),
-                )
+            if theme::chip(ui, name, sort != ArtistSort::Random)
                 .on_hover_text("Switch between A–Z and Z–A")
                 .clicked()
             {
@@ -1938,12 +1957,7 @@ impl App {
                 };
                 reset = true;
             }
-            if ui
-                .add(
-                    egui::Button::new("Random")
-                        .selected(sort == ArtistSort::Random)
-                        .min_size(vec2(82.0, 32.0)),
-                )
+            if theme::chip(ui, "Random", sort == ArtistSort::Random)
                 .on_hover_text("Shuffle the displayed artists")
                 .clicked()
             {
@@ -2085,15 +2099,7 @@ impl App {
                         .show(ui, |ui| {
                             ui.horizontal_wrapped(|ui| {
                                 for genre in genres {
-                                    let button = egui::Button::new(
-                                        RichText::new(genre)
-                                            .font(regular(Size::SMALL))
-                                            .color(colors.accent_text),
-                                    )
-                                    .truncate()
-                                    .fill(colors.surface)
-                                    .stroke(Stroke::new(1.0, colors.line));
-                                    if ui.add(button).on_hover_text(genre).clicked() {
+                                    if theme::tag(ui, genre).clicked() {
                                         actions.push(Action::Go(Page::BrowseAlbums(
                                             BrowseGroup::Genre(genre.to_owned()),
                                         )));
@@ -2654,6 +2660,13 @@ impl App {
                     width,
                 );
                 let title_click = ui.interact(title, Id::unique("np-title"), Sense::click());
+                title_click.widget_info(|| {
+                    egui::WidgetInfo::labeled(
+                        egui::Role::Link,
+                        true,
+                        format!("Go to {}", track.album),
+                    )
+                });
                 if title_click.hovered() {
                     ui.painter().hline(
                         title.x_range(),
@@ -2687,6 +2700,9 @@ impl App {
                 );
                 if color == colors.muted && !matches!(snapshot.phase, Phase::Buffering) {
                     let artist_click = ui.interact(sub, Id::unique("np-artist"), Sense::click());
+                    artist_click.widget_info(|| {
+                        egui::WidgetInfo::labeled(egui::Role::Link, true, "Go to the artist")
+                    });
                     if artist_click.hovered() {
                         ui.painter().hline(
                             sub.x_range(),
@@ -2848,8 +2864,14 @@ impl App {
         } else {
             self.settings.volume
         };
-        let (volume, release, dragging) =
-            slider(ui, Id::unique("volume"), volume_bar, shown_volume, true);
+        let (volume, release, dragging) = slider(
+            ui,
+            Id::unique("volume"),
+            "Volume",
+            volume_bar,
+            shown_volume,
+            true,
+        );
         if dragging || release.is_some() {
             self.settings.volume = volume;
             self.settings.muted = false;
@@ -2987,6 +3009,7 @@ pub(super) fn play_button(
     let response = ui.interact(rect, id, Sense::click());
     let label = if playing { "Pause" } else { "Play" };
     response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, label));
+    theme::focus_ring(ui, &response, rect, CornerRadius::same((size / 2.0) as u8));
     let fill = if !enabled {
         colors.surface_hi
     } else if response.hovered() {
@@ -3044,7 +3067,7 @@ impl App {
                 Phase::Playing | Phase::Buffering | Phase::Recovering
             );
         let fraction = duration.map_or(0.0, |d| (position / d).clamp(0.0, 1.0) as f32);
-        let (shown, release, _) = slider(ui, id, bar, fraction, can_seek);
+        let (shown, release, _) = slider(ui, id, "Position", bar, fraction, can_seek);
         let shown_position = duration.map_or(position, |d| f64::from(shown) * d);
         let y = bar.center().y;
         ui.painter().text(
@@ -3078,6 +3101,7 @@ impl App {
 fn slider(
     ui: &mut Ui,
     id: Id,
+    label: &str,
     bar: Rect,
     fraction: f32,
     enabled: bool,
@@ -3090,6 +3114,7 @@ fn slider(
         Sense::hover()
     };
     let response = ui.interact(hit, id, sense);
+    response.widget_info(|| egui::WidgetInfo::slider(enabled, f64::from(fraction), label));
     let mut shown = fraction;
     let mut release = None;
     if enabled && let Some(pointer) = response.interact_pointer_pos() {
