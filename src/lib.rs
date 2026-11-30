@@ -1,5 +1,6 @@
 pub mod account;
 pub mod audio;
+pub mod lyrics;
 pub mod transport;
 
 use std::{fmt, io};

@@ -4389,6 +4389,51 @@ impl App {
                         .map(|image| image.0)
                 });
                 theme::cover(ui.painter(), cover, texture, 6, &track.album);
+                // The cover opens and closes Now playing.
+                let open = self.now_open;
+                let toggle = ui.interact(cover, Id::unique("np-cover"), Sense::click());
+                toggle.widget_info(|| {
+                    egui::WidgetInfo::selected(egui::Role::Button, true, open, "Now playing")
+                });
+                if open || toggle.hovered() {
+                    ui.painter().rect_filled(
+                        cover,
+                        CornerRadius::same(6),
+                        Color32::from_black_alpha(if open { 120 } else { 90 }),
+                    );
+                    let icon = if open {
+                        Icon::ChevronDown
+                    } else {
+                        Icon::ExpandPlayer
+                    };
+                    paint_icon(
+                        ui.painter(),
+                        Rect::from_center_size(cover.center(), Vec2::splat(22.0)),
+                        icon,
+                        Color32::WHITE,
+                    );
+                }
+                if open {
+                    ui.painter().rect_stroke(
+                        cover.expand(2.0),
+                        CornerRadius::same(8),
+                        Stroke::new(2.0, colors.accent_text),
+                        egui::StrokeKind::Outside,
+                    );
+                }
+                theme::focus_ring(ui, &toggle, cover, CornerRadius::same(6));
+                let tip = if open {
+                    "Close Now playing"
+                } else {
+                    "Open Now playing"
+                };
+                if toggle
+                    .on_hover_cursor(CursorIcon::PointingHand)
+                    .on_hover_text(tip)
+                    .clicked()
+                {
+                    actions.push(Action::ToggleNowPlaying);
+                }
                 let x = cover.right() + 12.0;
                 let width = left.right() - x - 40.0;
                 self.favourite_star(
@@ -4815,7 +4860,7 @@ impl App {
 }
 
 /// The short name of a file type, like "FLAC" for "audio/flac".
-fn format_name(mime: &str) -> String {
+pub(super) fn format_name(mime: &str) -> String {
     let kind = mime
         .rsplit('/')
         .next()

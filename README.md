@@ -149,6 +149,9 @@ locally saved favourites, queue and listening history.
 - **Listening:** the queue is restored per account and waits for Play. The
   player records tracks locally after ten seconds of output. Mark local album
   favourites on the album page and local song favourites in the player bar.
+- **Now playing:** click the cover in the player bar, or press ⌘L, for a
+  large cover on a colour taken from it, the song's details and a panel with
+  lyrics or the next three songs. Esc, the cover or **Back to library** closes it.
 - **Quality:** 128 kbps is the default. With Premium, the format pill and
   **Settings → Playback** offer 96, 192, 256 and 320 kbps and Original. A change restarts the current
   track at the same position.
@@ -163,7 +166,8 @@ to follow playback again.
 Click the gear at the bottom of the sidebar to open Settings. Your account button
 next to it opens Account, Settings and Sign out.
 Under **Playback** you can choose the streaming quality, turn gapless playback
-on or off, and reconnect your audio output. Open **Account** to see your plan
+on or off, turn on lyrics or the visualiser for Now playing, and reconnect your
+audio output. Open **Account** to see your plan
 and library counts, reload the library with **Reload**, or **Sign out**.
 
 Choose **Appearance** to switch between Dark, Light and System and pick a colour
@@ -203,6 +207,7 @@ writable installation folder. Source checkouts can use Git to update.
 | ⌘↑ / ⌘↓ | Volume |
 | ⌘K or ⌘F | Search |
 | ⌘U | Show or hide Up next |
+| ⌘L | Open or close Now playing |
 | ⌘, | Open Settings from the library |
 | Esc | Close menus and Up next, clear the search or go back |
 | ⌘R | Reload the library |
@@ -236,6 +241,19 @@ boundary. An unavailable or incompatible next track uses the ordinary transition
 The stream badge shows the decoded and output rates. Use **Audio output →
 Reconnect** in Playback after switching speakers, headphones or a DAC. This opens the current
 system output and leaves the track paused at its current position.
+
+## Lyrics
+
+Lyrics are off until you turn on **Settings → Playback → Lyrics from LRCLIB**
+or choose **Turn on lyrics** in Now playing. Then, while Now playing is open,
+Lite asks [LRCLIB](https://lrclib.net), an outside service, for the song
+playing. It sends the title, artist, album and length; no account details,
+credentials or audio. Lyrics found, and songs without lyrics, are kept in the
+`lyrics` folder of the app's data folder, so each song is looked up once; a
+song without lyrics is tried again after a week. Lyrics are shown only and
+never written to iBroadcast. Synced lyrics follow the music; click a line to
+play from there. The optional visualiser analyses the sound only while it is
+on and Now playing is open.
 
 ## Build and check
 
