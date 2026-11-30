@@ -7,6 +7,7 @@ mod grid;
 mod listening;
 mod media;
 mod mini;
+mod now;
 mod queue;
 mod queue_scroll;
 mod theme;
@@ -205,6 +206,10 @@ struct Settings {
     cover_size: grid::CoverSize,
     /// Which song table columns show, and how wide they are.
     columns: views::ColumnPrefs,
+    /// Look up lyrics on LRCLIB for Now playing. Off until the listener turns it on.
+    lyrics: bool,
+    /// Moving bars in Now playing.
+    visualiser: bool,
 }
 
 impl Default for Settings {
@@ -226,6 +231,8 @@ impl Default for Settings {
             album_artists_only: false,
             cover_size: grid::CoverSize::default(),
             columns: views::ColumnPrefs::default(),
+            lyrics: false,
+            visualiser: false,
         }
     }
 }
@@ -339,6 +346,14 @@ pub enum Action {
     SetAutomaticUpdates(bool),
     SetIgnoreThe(bool),
     SetAlbumArtistsOnly(bool),
+    /// Opens or closes the Now playing view.
+    ToggleNowPlaying,
+    SetLyrics(bool),
+    SetVisualiser(bool),
+    /// Looks lyrics up again; `true` for the wider search.
+    FindLyrics(bool),
+    /// Closes Now playing and opens the Up next panel.
+    OpenUpNext,
     OpenAccount,
     AskSignOut,
     DownloadUpdate,
@@ -352,6 +367,10 @@ enum Message {
     Library(Result<CatalogUpdate>),
     /// The same library, sorted again after a sorting setting changed.
     Resorted(Box<Catalog>),
+    Lyrics {
+        track: u64,
+        result: std::result::Result<tagcast_player::lyrics::Lyrics, Failure>,
+    },
 }
 
 enum CatalogUpdate {
@@ -425,6 +444,11 @@ pub struct App {
     queue_scroll: queue_scroll::QueueScroll,
     /// Up next is open over the page because the window is too narrow to dock it.
     queue_overlay: bool,
+    /// The Now playing view covers the page.
+    now_open: bool,
+    now: now::NowState,
+    /// The audio output keeps samples for the visualiser.
+    scope_on: bool,
     listening: listening::Listening,
     listening_owner: String,
     listening_writer: listening::Writer,
@@ -512,6 +536,9 @@ impl App {
             queue: Queue::default(),
             queue_scroll: Default::default(),
             queue_overlay: false,
+            now_open: false,
+            now: now::NowState::new(),
+            scope_on: false,
             listening: listening::Listening::default(),
             listening_owner: String::new(),
             listening_writer: listening::Writer::new(),
@@ -727,6 +754,7 @@ impl App {
             }
             Message::Cache(catalog) => self.library_ready(*catalog),
             Message::Resorted(catalog) => self.resorted(*catalog),
+            Message::Lyrics { track, result } => self.now.lyrics_ready(track, result),
             Message::Library(result) => {
                 self.loading = None;
                 match result {
@@ -1136,6 +1164,19 @@ impl App {
                 }
             }
             Action::OpenAccount => self.settings_window.open(appearance::Section::Account),
+            Action::ToggleNowPlaying => self.now_open = !self.now_open && !self.mini.active(),
+            Action::SetLyrics(on) => {
+                self.settings.lyrics = on;
+                if on {
+                    self.now.lyrics = None;
+                }
+            }
+            Action::SetVisualiser(on) => self.settings.visualiser = on,
+            Action::FindLyrics(wide) => self.find_lyrics(wide),
+            Action::OpenUpNext => {
+                self.now_open = false;
+                self.settings.queue_panel = true;
+            }
             Action::AskSignOut => self.settings_window.open_sign_out(),
             Action::CheckUpdates => self.updates.check(&self.ctx),
             Action::DownloadUpdate => self.updates.prepare(&self.ctx),
@@ -1203,6 +1244,7 @@ impl App {
                     thread::spawn(move || drop(old));
                     self._stream = Some(stream);
                     self.audio_error = None;
+                    self.scope_on = false;
                     if self.queue.current_entry().is_some() && snapshot.phase != Phase::Idle {
                         self.play_current(snapshot.position, true);
                     }
@@ -1266,6 +1308,7 @@ impl App {
 
     /// Opens a page from the sidebar and starts a new history there.
     pub fn show(&mut self, page: Page) {
+        self.now_open = false;
         if self.page == Page::Search {
             self.query.clear();
         }
@@ -1274,6 +1317,7 @@ impl App {
     }
 
     pub fn go(&mut self, page: Page) {
+        self.now_open = false;
         if page == self.page {
             return;
         }
@@ -1319,6 +1363,9 @@ impl App {
             if !self.mini.active() && input.consume_key(command, Key::U) {
                 actions.push(Action::ToggleQueuePanel);
             }
+            if !self.mini.active() && input.consume_key(command, Key::L) {
+                actions.push(Action::ToggleNowPlaying);
+            }
             if input.consume_key(command, Key::Comma) {
                 if self.mini.active() {
                     actions.push(Action::ToggleMiniPlayer);
@@ -1359,6 +1406,8 @@ impl App {
             if !menu_open && input.consume_key(egui::Modifiers::NONE, Key::Escape) {
                 actions.push(if self.mini.active() {
                     Action::ToggleMiniPlayer
+                } else if self.now_open {
+                    Action::ToggleNowPlaying
                 } else if self.queue_overlay {
                     // Up next covers the page on a narrow window: close it first.
                     Action::ToggleQueuePanel
@@ -1603,7 +1652,7 @@ impl eframe::App for App {
                 bottom: 14,
             },
         );
-        let show_queue = self.settings.queue_panel && self.page != Page::Queue;
+        let show_queue = self.settings.queue_panel && self.page != Page::Queue && !self.now_open;
         let docked = show_queue && ui.available_width() >= QUEUE_WIDTH + 640.0;
         self.queue_overlay = show_queue && !docked;
         if docked {
@@ -1614,19 +1663,40 @@ impl eframe::App for App {
                 .frame(queue_frame)
                 .show(ui, |ui| self.queue_preview(ui, &mut actions));
         }
-        let page = egui::CentralPanel::default()
-            .frame(theme::panel(
-                colors.bg,
-                Margin {
-                    left: views::PAGE_GUTTER as i8,
-                    right: 18,
-                    top: 18 + top,
-                    bottom: 0,
-                },
-            ))
-            .show(ui, |ui| self.main(ui, &mut actions))
-            .response
-            .rect;
+        // The visualiser's samples are only kept while it shows.
+        let scope = self.now_open && self.settings.visualiser;
+        if scope != self.scope_on {
+            self.player.output.set_scope(scope);
+            self.scope_on = scope;
+        }
+        let page = if self.now_open {
+            let tint = self.now_tint();
+            egui::CentralPanel::default()
+                .frame(theme::panel(
+                    tint,
+                    Margin {
+                        left: 32,
+                        right: 32,
+                        top: 18 + top,
+                        bottom: 24,
+                    },
+                ))
+                .show(ui, |ui| self.now_view(ui, &mut actions))
+        } else {
+            egui::CentralPanel::default()
+                .frame(theme::panel(
+                    colors.bg,
+                    Margin {
+                        left: views::PAGE_GUTTER as i8,
+                        right: 18,
+                        top: 18 + top,
+                        bottom: 0,
+                    },
+                ))
+                .show(ui, |ui| self.main(ui, &mut actions))
+        }
+        .response
+        .rect;
         if self.queue_overlay {
             let width = QUEUE_WIDTH.min(page.width() - 24.0).max(240.0);
             let rect =
@@ -1698,6 +1768,8 @@ impl App {
                 .as_ref()
                 .is_some_and(|catalog| catalog.library.premium),
             gapless: self.settings.gapless,
+            lyrics: self.settings.lyrics,
+            visualiser: self.settings.visualiser,
             signed_in: self.source.is_some(),
             loading: self.loading.is_some(),
             library_error: self.library_error.as_ref(),

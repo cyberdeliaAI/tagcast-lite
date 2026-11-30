@@ -99,7 +99,12 @@ struct OutputState {
     eof: bool,
     priming: bool,
     device_error: bool,
+    /// The most recent mono samples, kept only while a visualiser shows them.
+    scope: Option<VecDeque<f32>>,
 }
+
+/// How many recent samples the visualiser gets.
+pub const SCOPE: usize = 2048;
 
 struct Boundary {
     key: u64,
@@ -131,12 +136,34 @@ impl Output {
             eof: false,
             priming: true,
             device_error: false,
+            scope: None,
         };
         Self {
             state: Arc::new(Mutex::new(state)),
             rate,
             capacity,
             device_name: None,
+        }
+    }
+
+    /// Starts or stops keeping recent samples for a visualiser. Off, the
+    /// audio thread does no extra work.
+    pub fn set_scope(&self, on: bool) {
+        let mut state = self.state.lock().unwrap();
+        if on {
+            state
+                .scope
+                .get_or_insert_with(|| VecDeque::with_capacity(SCOPE));
+        } else {
+            state.scope = None;
+        }
+    }
+
+    /// Copies the most recent samples into `out`, oldest first.
+    pub fn scope(&self, out: &mut Vec<f32>) {
+        out.clear();
+        if let Some(scope) = &self.state.lock().unwrap().scope {
+            out.extend(scope.iter().copied());
         }
     }
 
@@ -308,6 +335,12 @@ impl Output {
             for index in 0..count {
                 let [left, right] = state.frames.pop_front().unwrap();
                 write(index, [left * state.volume, right * state.volume]);
+                if let Some(scope) = &mut state.scope {
+                    if scope.len() == SCOPE {
+                        scope.pop_front();
+                    }
+                    scope.push_back((left + right) * 0.5);
+                }
             }
             if old_count < count {
                 let boundary = state.boundary.take().unwrap();

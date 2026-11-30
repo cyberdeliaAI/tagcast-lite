@@ -68,6 +68,8 @@ pub struct Artwork {
     send: Sender<(Key, Loaded)>,
     receive: Receiver<(Key, Loaded)>,
     frame: u64,
+    /// A main colour per cover, for the Now playing background.
+    tints: HashMap<u64, egui::Color32>,
 }
 
 impl Artwork {
@@ -96,6 +98,7 @@ impl Artwork {
             send,
             receive,
             frame: 0,
+            tints: HashMap::new(),
         }
     }
 
@@ -123,6 +126,9 @@ impl Artwork {
                             self.slots.remove(&key);
                         }
                     }
+                    self.tints
+                        .entry(artwork.0)
+                        .or_insert_with(|| dominant(&image));
                     let texture = self.ctx.load_texture(
                         format!("artwork-{}-{}", artwork.0, artwork.1 as u32),
                         image,
@@ -180,10 +186,16 @@ impl Artwork {
     /// Forget everything, for example after signing out.
     pub fn clear(&mut self) {
         self.slots.clear();
+        self.tints.clear();
         self.wanted.lock().unwrap().clear();
         // Old workers can only deliver to the discarded receiver.
         self.wanted = Arc::default();
         (self.send, self.receive) = channel();
+    }
+
+    /// The main colour of a cover that has loaded.
+    pub fn tint(&self, artwork: u64) -> Option<egui::Color32> {
+        self.tints.get(&artwork).copied()
     }
 
     pub fn unavailable(&self, artwork: u64, size: ArtSize) -> bool {
@@ -299,6 +311,32 @@ async fn fetch(client: &Client, url: &str, size: ArtSize) -> Loaded {
         Some(image) => Loaded::Image(image),
         None => Loaded::Missing,
     }
+}
+
+/// The colour a cover reads as: an average that favours bright, saturated pixels.
+fn dominant(image: &ColorImage) -> egui::Color32 {
+    let mut sum = [0.0_f32; 3];
+    let mut weight = 0.0;
+    for pixel in image.pixels.iter().step_by(7) {
+        let [r, g, b, a] = pixel.to_array();
+        if a < 128 {
+            continue;
+        }
+        let rgb = [f32::from(r), f32::from(g), f32::from(b)];
+        let max = rgb[0].max(rgb[1]).max(rgb[2]);
+        let min = rgb[0].min(rgb[1]).min(rgb[2]);
+        let saturation = if max > 0.0 { (max - min) / max } else { 0.0 };
+        let w = 0.15 + saturation * max / 255.0;
+        for (total, value) in sum.iter_mut().zip(rgb) {
+            *total += value * w;
+        }
+        weight += w;
+    }
+    if weight == 0.0 {
+        return egui::Color32::GRAY;
+    }
+    let [r, g, b] = sum.map(|total| (total / weight).round().clamp(0.0, 255.0) as u8);
+    egui::Color32::from_rgb(r, g, b)
 }
 
 pub fn decode(bytes: &[u8], max: u32) -> Option<ColorImage> {

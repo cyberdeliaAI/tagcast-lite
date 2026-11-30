@@ -263,6 +263,8 @@ pub enum Icon {
     Muted,
     Search,
     Back,
+    ChevronDown,
+    Fullscreen,
     ArrowUp,
     ArrowDown,
     Note,
@@ -514,6 +516,24 @@ pub fn paint_icon(painter: &egui::Painter, rect: Rect, icon: Icon, color: Color3
                 vec![p(3.0, -7.0), p(-4.0, 0.0), p(3.0, 7.0)],
                 Stroke::new(2.0 * s, color),
             ));
+        }
+        Icon::ChevronDown => {
+            painter.add(Shape::line(
+                vec![p(-7.0, -3.5), p(0.0, 3.5), p(7.0, -3.5)],
+                Stroke::new(2.0 * s, color),
+            ));
+        }
+        Icon::Fullscreen => {
+            for (x, y) in [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)] {
+                painter.add(Shape::line(
+                    vec![
+                        p(7.0 * x, 3.0 * y),
+                        p(7.0 * x, 7.0 * y),
+                        p(3.0 * x, 7.0 * y),
+                    ],
+                    stroke,
+                ));
+            }
         }
         Icon::ArrowUp | Icon::ArrowDown => {
             let flip = if icon == Icon::ArrowUp { 1.0 } else { -1.0 };

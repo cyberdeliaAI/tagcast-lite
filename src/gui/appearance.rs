@@ -183,6 +183,9 @@ pub struct SettingsState<'a> {
     pub quality: Quality,
     pub premium: bool,
     pub gapless: bool,
+    /// Lyrics from LRCLIB in Now playing.
+    pub lyrics: bool,
+    pub visualiser: bool,
     pub signed_in: bool,
     pub loading: bool,
     pub library_error: Option<&'a Failure>,
@@ -800,6 +803,33 @@ fn playback(ui: &mut Ui, state: &SettingsState<'_>, actions: &mut Vec<Action>) {
         });
     });
 
+    caption(ui, "NOW PLAYING");
+    card(ui, |ui| {
+        let detail = (
+            "Looks up the playing song on lrclib.net, an outside service, while Now \
+             playing is open. It sends the title, artist, album and length; nothing \
+             about your account. Lyrics are kept on this computer.",
+            colors.muted,
+        );
+        row(ui, "Lyrics from LRCLIB", Some(detail), |ui| {
+            let mut lyrics = state.lyrics;
+            if theme::toggle(ui, &mut lyrics, "Lyrics from LRCLIB").changed() {
+                actions.push(Action::SetLyrics(lyrics));
+            }
+        });
+        divider(ui);
+        let detail = (
+            "Moving bars in Now playing. Off, no sound is analysed.",
+            colors.muted,
+        );
+        row(ui, "Visualiser", Some(detail), |ui| {
+            let mut visualiser = state.visualiser;
+            if theme::toggle(ui, &mut visualiser, "Visualiser").changed() {
+                actions.push(Action::SetVisualiser(visualiser));
+            }
+        });
+    });
+
     caption(ui, "OUTPUT");
     card(ui, |ui| {
         let detail = match (state.audio_error, state.output) {
@@ -846,6 +876,7 @@ fn shortcuts(ui: &mut Ui) {
             vec![
                 ("Search", vec![with("K"), with("F")]),
                 ("Show or hide Up next", vec![with("U")]),
+                ("Open or close Now playing", vec![with("L")]),
                 ("Back", vec!["Esc".to_owned()]),
                 ("Reload library", vec![with("R")]),
                 ("Settings", vec![with(",")]),
@@ -1547,6 +1578,8 @@ mod tests {
                     quality: Quality::Original,
                     premium: true,
                     gapless: false,
+                    lyrics: false,
+                    visualiser: false,
                     signed_in,
                     loading: false,
                     library_error: None,
@@ -1820,6 +1853,8 @@ mod tests {
             quality: Quality::Original,
             premium: false,
             gapless: false,
+            lyrics: false,
+            visualiser: false,
             signed_in: true,
             loading: false,
             library_error: None,
