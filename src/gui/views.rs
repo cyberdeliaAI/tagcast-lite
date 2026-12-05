@@ -1,5 +1,7 @@
 //! Sidebar, pages and the now-playing bar.
 
+pub(super) mod artist;
+
 use std::sync::Arc;
 
 use eframe::egui::{
@@ -720,8 +722,47 @@ fn disc_heading(ui: &mut Ui, number: u64) {
         .hline(rect.x_range(), rect.bottom(), Stroke::new(1.0, colors.line));
 }
 
-/// A virtualised list of library tracks. Row events refer to positions in `rows`.
-#[allow(clippy::too_many_arguments)]
+/// Cached matching positions in the currently filtered collection.
+#[derive(Default)]
+pub(super) struct SongFilter {
+    owner: Option<Id>,
+    query: String,
+    matches: Vec<usize>,
+    reset_scroll: bool,
+}
+
+impl SongFilter {
+    fn show(&mut self, ui: &mut Ui, id: Id, hint: &str, catalog: &Catalog, tracks: &[usize]) {
+        let switched = self.owner != Some(id);
+        if switched {
+            self.owner = Some(id);
+            self.query = ui.data(|d| d.get_temp(id)).unwrap_or_default();
+        }
+        let changed = theme::search_field(
+            ui,
+            &mut self.query,
+            hint,
+            "filter-songs",
+            ui.available_width().min(480.0),
+        )
+        .changed();
+        if changed {
+            ui.data_mut(|d| d.insert_temp(id, self.query.clone()));
+        }
+        self.reset_scroll = changed;
+        if switched || changed {
+            self.matches = catalog.match_song_positions(tracks, &self.query);
+        }
+        if !self.query.trim().is_empty() {
+            ui.label(format!("{} of {} songs", self.matches.len(), tracks.len()));
+        }
+    }
+
+    fn positions(&self) -> Option<&[usize]> {
+        (!self.query.trim().is_empty()).then_some(&self.matches)
+    }
+}
+
 /// What a song table needs from the app besides its rows.
 struct ListContext<'a> {
     catalog: &'a Catalog,
@@ -731,6 +772,7 @@ struct ListContext<'a> {
     local: &'a [u64],
     now: (Option<u64>, bool),
     selected: Option<u64>,
+    filter: Option<&'a SongFilter>,
     /// Search results: rows from here on matched only through the album artist.
     via_from: Option<usize>,
 }
@@ -806,13 +848,13 @@ fn library_list(
 ) -> ListOutput {
     let sorted = header_row(ui, style, sort, list.prefs);
     let prefs = *list.prefs;
-    let total = rows.len() + sections.len();
+    let positions = list.filter.and_then(SongFilter::positions);
+    let total = positions.map_or(rows.len() + sections.len(), <[usize]>::len);
     let mut end_in_view = false;
     ui.add_space(4.0);
     ui.scope(|ui| {
         ui.spacing_mut().item_spacing.y = 0.0;
-        egui::ScrollArea::vertical()
-            .id_salt(salt)
+        grid_scroll(ui, salt, list.filter.is_some_and(|f| f.reset_scroll))
             .auto_shrink([false, false])
             .show_rows(ui, ROW, total, |ui, range| {
                 end_in_view = range.end >= total;
@@ -824,7 +866,7 @@ fn library_list(
                         rows,
                         sections,
                         style,
-                        display_row,
+                        positions.map_or(display_row, |p| p[display_row]),
                         events,
                     );
                 }
@@ -1166,6 +1208,79 @@ fn group_card(ui: &mut Ui, rect: Rect, group: &GroupSummary, share: Option<f32>)
         .on_hover_text(format!("{}\n{counts}", group.name))
         .on_hover_cursor(CursorIcon::PointingHand)
         .clicked()
+}
+
+fn album_sort_controls(
+    ui: &mut Ui,
+    sort_by: &mut AlbumSort,
+    reversed: &mut bool,
+    include_artist: bool,
+) -> bool {
+    let mut reset = false;
+    ui.horizontal_wrapped(|ui| {
+        let current = *sort_by;
+        for sort in [
+            AlbumSort::Artist,
+            AlbumSort::Title,
+            AlbumSort::Year,
+            AlbumSort::Added,
+            AlbumSort::Rating,
+            AlbumSort::Random,
+        ] {
+            if sort == AlbumSort::Artist && !include_artist {
+                continue;
+            }
+            let active = sort == current;
+            let help = match sort {
+                AlbumSort::Artist => "Sort by album artist.",
+                AlbumSort::Title => "Sort by title.",
+                AlbumSort::Year => "Sort by release year.",
+                AlbumSort::Added => "Sort by the latest upload date within the album.",
+                AlbumSort::Rating => "Sort by iBroadcast album rating.",
+                AlbumSort::Random => "Show the albums in random order.",
+            };
+            if theme::chip(ui, sort.label(), active)
+                .on_hover_text(help)
+                .clicked()
+                && !active
+            {
+                *sort_by = sort;
+                *reversed = false;
+                reset = true;
+                ui.ctx().request_repaint();
+            }
+        }
+        ui.add_space(6.0);
+        let sort = *sort_by;
+        let descending = sort.descending(*reversed);
+        let (icon, label) = match (sort, descending) {
+            (AlbumSort::Random, _) => (Icon::Shuffle, "Shuffle again"),
+            (AlbumSort::Artist | AlbumSort::Title, false) => (Icon::ArrowUp, "A to Z"),
+            (AlbumSort::Artist | AlbumSort::Title, true) => (Icon::ArrowDown, "Z to A"),
+            (AlbumSort::Year, false) => (Icon::ArrowUp, "Oldest first"),
+            (AlbumSort::Year, true) => (Icon::ArrowDown, "Newest first"),
+            (AlbumSort::Added, false) => (Icon::ArrowUp, "Oldest first"),
+            (AlbumSort::Added, true) => (Icon::ArrowDown, "Newest first"),
+            (AlbumSort::Rating, false) => (Icon::ArrowUp, "Lowest first"),
+            (AlbumSort::Rating, true) => (Icon::ArrowDown, "Highest first"),
+        };
+        let tip = if sort == AlbumSort::Random {
+            "Shuffle the albums again"
+        } else {
+            "Reverse the order"
+        };
+        if theme::pill(ui, Some(icon), label, false)
+            .on_hover_text(tip)
+            .clicked()
+        {
+            if sort != AlbumSort::Random {
+                *reversed = !*reversed;
+            }
+            reset = true;
+            ui.ctx().request_repaint();
+        }
+    });
+    reset
 }
 
 fn album_grid(
@@ -1777,27 +1892,32 @@ fn artist_grid(
 struct CollectionHeader<'a> {
     eyebrow: &'a str,
     title: &'a str,
+    favourite_artist: Option<bool>,
     /// A link under the title, such as the album artist.
     link: Option<&'a str>,
     meta: &'a str,
     description: &'a str,
 }
 
-/// Draws the cover with `cover`, and beside it the text, `chips` and
-/// `buttons`. The cover shrinks on small windows. Returns whether the link
-/// under the title was clicked.
+#[derive(Default)]
+struct HeaderClicks {
+    artist_link: bool,
+    favourite: bool,
+}
+
+/// The artwork and heading stay in place while the collection content changes.
 fn collection_header(
     ui: &mut Ui,
     header: CollectionHeader,
     cover: impl FnOnce(&mut Ui, Rect),
     chips: impl FnOnce(&mut Ui),
     buttons: impl FnOnce(&mut Ui),
-) -> bool {
+) -> HeaderClicks {
     let colors = theme::colors(ui.ctx());
     let size = (ui.available_height() * 0.32)
         .clamp(120.0, 220.0)
         .min((ui.available_width() * 0.3).max(96.0));
-    let mut clicked = false;
+    let mut clicks = HeaderClicks::default();
     ui.horizontal_top(|ui| {
         let (rect, _) = ui.allocate_exact_size(Vec2::splat(size), Sense::hover());
         cover(ui, rect);
@@ -1815,12 +1935,30 @@ fn collection_header(
             } else {
                 strong(Size::TITLE)
             };
-            let title = theme::lines(ui.painter(), header.title, font, colors.text, width, 2);
-            let cut = title.elided;
-            let (slot, response) = ui.allocate_exact_size(title.size(), Sense::hover());
-            label_at(ui, "collection-title", slot.min, title);
-            if cut {
-                response.on_hover_text(header.title);
+            let draw_title = |ui: &mut Ui, width| {
+                let title = theme::lines(ui.painter(), header.title, font, colors.text, width, 2);
+                let cut = title.elided;
+                let (slot, response) = ui.allocate_exact_size(title.size(), Sense::hover());
+                label_at(ui, "collection-title", slot.min, title);
+                if cut {
+                    response.on_hover_text(header.title);
+                }
+            };
+            if let Some(saved) = header.favourite_artist {
+                ui.horizontal(|ui| {
+                    let star = 30.0;
+                    draw_title(ui, (width - star - ui.spacing().item_spacing.x).max(1.0));
+                    let tip = if saved {
+                        "Remove favourite album artist"
+                    } else {
+                        "Add favourite album artist"
+                    };
+                    clicks.favourite =
+                        theme::icon_button(ui, Icon::Star(saved), star, colors.accent_text, tip)
+                            .clicked();
+                });
+            } else {
+                draw_title(ui, width);
             }
             if let Some(link) = header.link {
                 let response = ui.add(
@@ -1839,7 +1977,7 @@ fn collection_header(
                         Stroke::new(1.0, colors.accent_text),
                     );
                 }
-                clicked = response.on_hover_cursor(CursorIcon::PointingHand).clicked();
+                clicks.artist_link = response.on_hover_cursor(CursorIcon::PointingHand).clicked();
             }
             if !header.meta.is_empty() {
                 ui.add(
@@ -1874,14 +2012,20 @@ fn collection_header(
             ui.horizontal(buttons);
         });
     });
-    clicked
+    clicks
+}
+
+enum CollectionOptions<'a> {
+    Plain,
+    Favourite(bool, u64),
+    Artist(&'a Catalog, &'a catalog::ArtistCredits),
 }
 
 /// Play, Shuffle, an optional favourite star, and More with the queue commands.
 fn collection_buttons(
     ui: &mut Ui,
     tracks: &[usize],
-    favourite: Option<(bool, Action)>,
+    options: CollectionOptions<'_>,
     actions: &mut Vec<Action>,
 ) {
     let colors = theme::colors(ui.ctx());
@@ -1900,7 +2044,23 @@ fn collection_buttons(
                 shuffle: Some(true),
             });
         }
-        if let Some((saved, toggle)) = favourite {
+        let album_play =
+            |catalog: &Catalog, credits: &catalog::ArtistCredits, shuffle| Action::Play {
+                tracks: catalog.artist_album_tracks(credits, shuffle),
+                start: Some(0),
+                shuffle: Some(false),
+            };
+        // Keep the command in More when the compact header cannot fit another pill.
+        let show_album_shuffle = ui.available_width() >= 195.0;
+        if let CollectionOptions::Artist(catalog, credits) = options
+            && show_album_shuffle
+            && theme::pill(ui, Some(Icon::Shuffle), "Shuffle albums", false)
+                .on_hover_text("Shuffle the albums and keep each album in disc and track order")
+                .clicked()
+        {
+            actions.push(album_play(catalog, credits, true));
+        }
+        if let CollectionOptions::Favourite(saved, album) = options {
             let (color, tip) = if saved {
                 (
                     colors.accent_text,
@@ -1914,33 +2074,44 @@ fn collection_buttons(
                 egui::WidgetInfo::selected(egui::Role::Button, true, saved, "Favourite")
             });
             if star.clicked() {
-                actions.push(toggle);
+                actions.push(Action::ToggleFavourite(album));
             }
         }
         let more = theme::icon_button(ui, Icon::More, theme::PILL_HEIGHT, colors.muted, "More");
-        queue_menu(&more, tracks, actions);
+        egui::Popup::menu(&more).show(|ui| {
+            if let CollectionOptions::Artist(catalog, credits) = options {
+                if !show_album_shuffle && ui.button("Shuffle albums").clicked() {
+                    actions.push(album_play(catalog, credits, true));
+                    ui.close();
+                }
+                if ui.button("Play in release order").clicked() {
+                    actions.push(album_play(catalog, credits, false));
+                    ui.close();
+                }
+                ui.separator();
+            }
+            queue_commands(ui, tracks, actions);
+        });
     });
 }
 
 /// The Play next and Add to queue menu under a More button.
-fn queue_menu(more: &egui::Response, tracks: &[usize], actions: &mut Vec<Action>) {
-    egui::Popup::menu(more).show(|ui| {
-        ui.set_min_width(170.0);
-        if ui.button("Play next").clicked() {
-            actions.push(Action::Enqueue {
-                tracks: tracks.to_vec(),
-                next: true,
-            });
-            ui.close();
-        }
-        if ui.button("Add to queue").clicked() {
-            actions.push(Action::Enqueue {
-                tracks: tracks.to_vec(),
-                next: false,
-            });
-            ui.close();
-        }
-    });
+fn queue_commands(ui: &mut Ui, tracks: &[usize], actions: &mut Vec<Action>) {
+    ui.set_min_width(170.0);
+    if ui.button("Play next").clicked() {
+        actions.push(Action::Enqueue {
+            tracks: tracks.to_vec(),
+            next: true,
+        });
+        ui.close();
+    }
+    if ui.button("Add to queue").clicked() {
+        actions.push(Action::Enqueue {
+            tracks: tracks.to_vec(),
+            next: false,
+        });
+        ui.close();
+    }
 }
 
 /// The column beside an album's songs: its details and more albums by the artist.
@@ -2006,15 +2177,29 @@ fn album_side(
                                 .font(regular(Size::SMALL))
                                 .color(colors.muted),
                         );
-                        ui.label(
-                            RichText::new(value)
-                                .font(regular(Size::SMALL))
-                                .color(colors.text),
-                        );
+                        if label == "Released" {
+                            if ui.link(&value).clicked() {
+                                actions.push(Action::Go(Page::BrowseAlbums(BrowseGroup::Year(
+                                    album.year,
+                                ))));
+                            }
+                        } else {
+                            ui.label(
+                                RichText::new(value)
+                                    .font(regular(Size::SMALL))
+                                    .color(colors.text),
+                            );
+                        }
                         ui.end_row();
                     }
                 });
         });
+
+    if ui.link("About this album").clicked() {
+        actions.push(Action::Go(Page::Background(
+            super::discovery::Subject::Album(album.artist.clone(), album.name.clone()),
+        )));
+    }
 
     let Some(artist) = catalog.artist_by_name(&album.artist, ArtistRole::Album) else {
         return;
@@ -2119,7 +2304,7 @@ fn play_buttons(ui: &mut Ui, tracks: &[usize], actions: &mut Vec<Action>, rtl: b
             }
         }
         let Some(more) = more else { return };
-        queue_menu(&more, tracks, actions);
+        egui::Popup::menu(&more).show(|ui| queue_commands(ui, tracks, actions));
     });
 }
 
@@ -2207,10 +2392,10 @@ impl App {
             };
         let bottom = ui.max_rect().bottom();
         let room = (bottom - footer_height - ui.cursor().top() - 6.0).max(0.0);
-        // Library and Listen stay put while the playlists scroll, unless the
+        // Listen and Library stay put while the playlists scroll, unless the
         // window is too short to leave the playlists some room.
         let step = 32.0 + ui.spacing().item_spacing.y;
-        let groups = 6.0 * step + 3.0 * SECTION_LABEL + 2.0 * GROUP_GAP;
+        let groups = 7.0 * step + 3.0 * SECTION_LABEL + 2.0 * GROUP_GAP;
         if room - groups >= 3.0 * step {
             self.nav_groups(ui, actions);
             ui.add_space(GROUP_GAP);
@@ -2341,7 +2526,7 @@ impl App {
         });
     }
 
-    /// The Library and Listen groups.
+    /// The Listen and Library groups.
     fn nav_groups(&self, ui: &mut Ui, actions: &mut Vec<Action>) {
         let catalog = self.catalog.as_ref();
         let page = &self.page;
@@ -2381,11 +2566,23 @@ impl App {
             ),
             (Icon::Grid, "Browse", Page::Browse, None),
         ];
-        for (title, items) in [("LIBRARY", library), ("LISTEN", listen)] {
-            if title == "LISTEN" {
+        for (title, items) in [("LISTEN", listen), ("LIBRARY", library)] {
+            if title == "LIBRARY" {
                 ui.add_space(GROUP_GAP);
             }
             section_label(ui, title);
+            if title == "LISTEN" {
+                let icon = if self.now().1 {
+                    Icon::Bars
+                } else {
+                    Icon::BarsStill
+                };
+                if nav_item(ui, Some(icon), "Now playing", None, self.now_open).clicked()
+                    && !self.now_open
+                {
+                    actions.push(Action::ToggleNowPlaying);
+                }
+            }
             for (icon, label, target, n) in items {
                 let selected = *page == target
                     || matches!(
@@ -2394,7 +2591,7 @@ impl App {
                             | (Page::BrowseAlbums(_), Page::Browse)
                             | (Page::Artists(_) | Page::Artist(..), Page::Artists(_))
                     );
-                if nav_item(ui, Some(icon), label, n, selected).clicked() {
+                if nav_item(ui, Some(icon), label, n, selected && !self.now_open).clicked() {
                     actions.push(Action::Show(target));
                 }
             }
@@ -2419,7 +2616,7 @@ impl App {
         }
         ui.spacing_mut().item_spacing.y = 1.0;
         for (index, playlist) in catalog.library.playlists.iter().enumerate() {
-            let selected = self.page == Page::Playlist(index);
+            let selected = self.page == Page::Playlist(index) && !self.now_open;
             let art = &mut self.art;
             let response = nav_item_with(ui, 34.0, &playlist.title, None, selected, |ui, rect| {
                 playlist_thumb(ui, rect, playlist, art, catalog)
@@ -2678,7 +2875,33 @@ impl App {
             }
             return;
         }
+        if matches!(
+            self.page,
+            Page::Album(_)
+                | Page::Artist(..)
+                | Page::Playlist(_)
+                | Page::BrowseAlbums(_)
+                | Page::Background(_)
+        ) {
+            if let Some(origin) = self.history.last() {
+                let label = if origin.now_open {
+                    "Now playing".to_owned()
+                } else {
+                    self.origin_label(&origin.page)
+                };
+                if ui.link(format!("‹  {label}")).clicked() {
+                    actions.push(Action::Back);
+                }
+                ui.add_space(4.0);
+            } else if matches!(self.page, Page::Album(_)) && ui.link("‹  Albums").clicked() {
+                actions.push(Action::Show(Page::Albums));
+            }
+        }
         match self.page.clone() {
+            Page::Background(subject) => {
+                self.discovery
+                    .background(ui, &subject, self.settings.background_info, actions)
+            }
             Page::Songs => self.songs_page(ui, actions),
             Page::Albums => self.albums_page(ui, None, actions),
             Page::Artists(role) => {
@@ -2694,6 +2917,40 @@ impl App {
             Page::Browse => self.browse_page(ui, actions),
             Page::BrowseAlbums(group) => self.albums_page(ui, Some(&group), actions),
             Page::Collection(collection) => self.collection_page(ui, collection, actions),
+        }
+    }
+
+    fn origin_label(&self, page: &Page) -> String {
+        let catalog = self.catalog.as_ref().unwrap();
+        match page {
+            Page::Songs => "Songs".into(),
+            Page::Albums => "Albums".into(),
+            Page::Artists(_) => "Artists".into(),
+            Page::Artist(role, key) => catalog
+                .artist_by_key(key, *role)
+                .map_or("Artist", |a| &a.name)
+                .into(),
+            Page::Playlist(i) => catalog
+                .library
+                .playlists
+                .get(*i)
+                .map_or("Playlist", |p| &p.title)
+                .into(),
+            Page::Album(id) => catalog
+                .album_index
+                .get(id)
+                .map_or("Album", |&i| &catalog.albums[i].name)
+                .into(),
+            Page::Browse => "Browse".into(),
+            Page::BrowseAlbums(group) => match group {
+                BrowseGroup::Genre(s) | BrowseGroup::Tag(s) => format!("Browse › {s}"),
+                BrowseGroup::Year(y) => format!("Browse › {y}"),
+            },
+            Page::Queue => "Queue".into(),
+            Page::Search => "Search results".into(),
+            Page::Collection(Collection::Favourites) => "Favourites".into(),
+            Page::Collection(Collection::Recent) => "Recently played".into(),
+            Page::Background(_) => "Background".into(),
         }
     }
 
@@ -3193,6 +3450,48 @@ impl App {
     fn collection_page(&mut self, ui: &mut Ui, group: Collection, actions: &mut Vec<Action>) {
         let catalog = self.catalog.as_ref().unwrap();
         let now = self.now();
+        if group == Collection::Favourites {
+            let id = ui.make_persistent_id("favourite-artists-tab");
+            let mut artists = ui.data(|d| d.get_temp(id)).unwrap_or(false);
+            if theme::segmented(
+                ui,
+                "favourites-tabs",
+                &mut artists,
+                &[(false, "Songs"), (true, "Artists")],
+            ) {
+                ui.data_mut(|d| d.insert_temp(id, artists));
+            }
+            if artists {
+                let slots = catalog.favourite_artist_slots(&self.listening.artists);
+                page_header(
+                    ui,
+                    "Favourite album artists",
+                    &count(slots.len(), "artist", "artists"),
+                    |_| (),
+                );
+                if slots.is_empty() {
+                    centered_message(
+                        ui,
+                        false,
+                        "No favourite album artists yet",
+                        "Star an album artist on their artist page.",
+                    );
+                } else {
+                    artist_grid(
+                        ui,
+                        "favourite-artists",
+                        false,
+                        catalog,
+                        &mut self.art,
+                        &slots,
+                        self.settings.cover_size,
+                        |_| ArtistRole::Album,
+                        actions,
+                    );
+                }
+                return;
+            }
+        }
         if self
             .collection_rows
             .as_ref()
@@ -3272,6 +3571,7 @@ impl App {
                     local: &self.listening.tracks,
                     now,
                     selected: self.selected,
+                    filter: None,
                     via_from: None,
                 },
                 &rows,
@@ -3317,6 +3617,7 @@ impl App {
                 local: &self.listening.tracks,
                 now,
                 selected,
+                filter: None,
                 via_from: None,
             },
             &order,
@@ -3369,73 +3670,16 @@ impl App {
             let names = CoverSize::ALL.map(CoverSize::name);
             theme::segmented_named(ui, "cover-size", cover_size, &options, &names);
         });
-        let mut reset = false;
-        ui.horizontal_wrapped(|ui| {
-            let current = self.settings.album_sort;
-            for sort in [
-                AlbumSort::Artist,
-                AlbumSort::Title,
-                AlbumSort::Year,
-                AlbumSort::Added,
-                AlbumSort::Rating,
-                AlbumSort::Random,
-            ] {
-                let active = sort == current;
-                let help = match sort {
-                    AlbumSort::Artist => "Sort by album artist, with a heading per letter.",
-                    AlbumSort::Title => "Sort by title, with a heading per letter.",
-                    AlbumSort::Year => "Sort by release year, with a heading per year.",
-                    AlbumSort::Added => "Sort by the latest upload date within the album.",
-                    AlbumSort::Rating => "Sort by iBroadcast album rating.",
-                    AlbumSort::Random => "Show the albums in random order.",
-                };
-                if theme::chip(ui, sort.label(), active)
-                    .on_hover_text(help)
-                    .clicked()
-                    && !active
-                {
-                    self.settings.album_sort = sort;
-                    self.settings.album_sort_reversed = false;
-                    if sort == AlbumSort::Random {
-                        catalog.reshuffle_albums();
-                    }
-                    reset = true;
-                    ui.ctx().request_repaint();
-                }
-            }
-            ui.add_space(6.0);
-            let sort = self.settings.album_sort;
-            let descending = sort.descending(self.settings.album_sort_reversed);
-            let (icon, label) = match (sort, descending) {
-                (AlbumSort::Random, _) => (Icon::Shuffle, "Shuffle again"),
-                (AlbumSort::Artist | AlbumSort::Title, false) => (Icon::ArrowUp, "A to Z"),
-                (AlbumSort::Artist | AlbumSort::Title, true) => (Icon::ArrowDown, "Z to A"),
-                (AlbumSort::Year, false) => (Icon::ArrowUp, "Oldest first"),
-                (AlbumSort::Year, true) => (Icon::ArrowDown, "Newest first"),
-                (AlbumSort::Added, false) => (Icon::ArrowUp, "Oldest first"),
-                (AlbumSort::Added, true) => (Icon::ArrowDown, "Newest first"),
-                (AlbumSort::Rating, false) => (Icon::ArrowUp, "Lowest first"),
-                (AlbumSort::Rating, true) => (Icon::ArrowDown, "Highest first"),
-            };
-            let tip = if sort == AlbumSort::Random {
-                "Shuffle the albums again"
-            } else {
-                "Reverse the order"
-            };
-            if theme::pill(ui, Some(icon), label, false)
-                .on_hover_text(tip)
-                .clicked()
-            {
-                if sort == AlbumSort::Random {
-                    catalog.reshuffle_albums();
-                } else {
-                    self.settings.album_sort_reversed = !self.settings.album_sort_reversed;
-                }
-                reset = true;
-                ui.ctx().request_repaint();
-            }
-        });
+        let reset = album_sort_controls(
+            ui,
+            &mut self.settings.album_sort,
+            &mut self.settings.album_sort_reversed,
+            true,
+        );
         let sort = self.settings.album_sort;
+        if reset && sort == AlbumSort::Random {
+            catalog.reshuffle_albums();
+        }
         let order = catalog.album_order(sort, self.settings.album_sort_reversed);
         let indices = if let Some(selected) = selected {
             if selected
@@ -3633,9 +3877,6 @@ impl App {
             .map(|image| image.0);
         let edition = catalog.album_edition(index);
         let mut facts = Vec::new();
-        if album.year > 0 {
-            facts.push(album.year.to_string());
-        }
         if let Some(edition) = &edition {
             facts.push(edition.clone());
         }
@@ -3650,12 +3891,13 @@ impl App {
             .albums
             .iter()
             .any(|id| catalog.album_index.get(id) == Some(&index));
-        let mut genre_clicked = None;
-        let artist_clicked = collection_header(
+        let mut group_clicked = None;
+        let clicks = collection_header(
             ui,
             CollectionHeader {
                 eyebrow: "ALBUM",
                 title: &album.name,
+                favourite_artist: None,
                 link: Some(&album.artist),
                 meta: &meta,
                 description: "",
@@ -3663,21 +3905,34 @@ impl App {
             |ui, rect| theme::cover(ui.painter(), rect, texture, 10, &album.name),
             |ui| {
                 let genres = catalog.album_genres(index);
-                if genres.len() == 0 {
-                    return;
-                }
+                let tags = catalog.album_tags(index);
                 ui.add_space(2.0);
                 egui::ScrollArea::vertical()
                     .id_salt(("album-genres", album.id))
                     .max_height(64.0)
                     .show(ui, |ui| {
                         ui.horizontal_wrapped(|ui| {
+                            if album.year > 0
+                                && theme::tag(ui, &album.year.to_string())
+                                    .on_hover_text("Browse this release year")
+                                    .clicked()
+                            {
+                                group_clicked = Some(BrowseGroup::Year(album.year));
+                            }
                             for genre in genres {
                                 if theme::tag(ui, genre)
                                     .on_hover_text(format!("Browse {genre}"))
                                     .clicked()
                                 {
-                                    genre_clicked = Some(genre.to_owned());
+                                    group_clicked = Some(BrowseGroup::Genre(genre.to_owned()));
+                                }
+                            }
+                            for tag in tags {
+                                if theme::tag(ui, &format!("#{tag}"))
+                                    .on_hover_text("Browse this tag")
+                                    .clicked()
+                                {
+                                    group_clicked = Some(BrowseGroup::Tag(tag.to_owned()));
                                 }
                             }
                         });
@@ -3687,15 +3942,16 @@ impl App {
                 collection_buttons(
                     ui,
                     &album.tracks,
-                    Some((saved, Action::ToggleFavourite(album.id))),
+                    CollectionOptions::Favourite(saved, album.id),
                     actions,
                 )
             },
         );
-        if let Some(genre) = genre_clicked {
-            actions.push(Action::Go(Page::BrowseAlbums(BrowseGroup::Genre(genre))));
+        if let Some(group) = group_clicked {
+            actions.push(Action::Go(Page::BrowseAlbums(group)));
         }
-        if artist_clicked && let Some(a) = catalog.artist_by_name(&album.artist, ArtistRole::Album)
+        if clicks.artist_link
+            && let Some(a) = catalog.artist_by_name(&album.artist, ArtistRole::Album)
         {
             actions.push(Action::Go(Page::Artist(ArtistRole::Album, a.key.clone())));
         }
@@ -3750,6 +4006,7 @@ impl App {
                             local,
                             now,
                             selected,
+                            filter: None,
                             via_from: None,
                         },
                         rows,
@@ -3823,8 +4080,9 @@ impl App {
     }
 
     fn artist_page(&mut self, ui: &mut Ui, role: ArtistRole, key: &str, actions: &mut Vec<Action>) {
+        let now = self.now();
         let playing_album = self.playing_album();
-        let catalog = self.catalog.as_ref().unwrap();
+        let catalog = self.catalog.as_mut().unwrap();
         let Some(artist) = catalog.artist_by_key(key, role) else {
             centered_message(ui, false, "This artist is no longer in your library", "");
             return;
@@ -3843,35 +4101,125 @@ impl App {
             count(credits.albums.len(), "album", "albums"),
             count(credits.tracks.len(), "song", "songs")
         );
-        collection_header(
+        let clicks = collection_header(
             ui,
             CollectionHeader {
                 eyebrow: &eyebrow,
                 title: &artist.name,
+                favourite_artist: artist
+                    .credits(ArtistRole::Album)
+                    .map(|_| self.listening.artists.contains(&artist.key)),
                 link: None,
                 meta: &meta,
                 description: "",
             },
-            |ui, rect| {
-                let radius = (rect.width() / 2.0).min(255.0) as u8;
-                artist_picture(ui.painter(), rect, texture, &artist.name, radius);
-            },
+            |ui, rect| artist_picture(ui.painter(), rect, texture, &artist.name, 8),
             |_| (),
-            |ui| collection_buttons(ui, &credits.tracks, None, actions),
+            |ui| {
+                collection_buttons(
+                    ui,
+                    &credits.tracks,
+                    CollectionOptions::Artist(catalog, credits),
+                    actions,
+                )
+            },
         );
-        ui.add_space(20.0);
+        if clicks.favourite {
+            actions.push(Action::ToggleFavouriteArtist(artist.key.clone()));
+        }
+        ui.add_space(16.0);
+        let id = ui.make_persistent_id(("artist-tabs", &catalog.library.owner));
+        let current = ui.data(|data| data.get_temp(id)).unwrap_or_default();
+        let tab = artist::tabs(ui, current, credits.albums.len(), credits.tracks.len());
+        if tab != current {
+            self.discovery.leave();
+            ui.data_mut(|data| data.insert_temp(id, tab));
+        }
+        ui.add_space(12.0);
+        match tab {
+            artist::Tab::About => {
+                self.discovery.background(
+                    ui,
+                    &super::discovery::Subject::Artist(artist.name.clone()),
+                    self.settings.background_info,
+                    actions,
+                );
+                return;
+            }
+            artist::Tab::Similar => {
+                self.discovery
+                    .discover(ui, catalog, &mut self.art, role, key, actions);
+                return;
+            }
+            artist::Tab::Albums | artist::Tab::Songs => (),
+        }
+        if tab == artist::Tab::Songs {
+            let rows = &credits.tracks;
+            self.song_filter.show(
+                ui,
+                ui.make_persistent_id((&catalog.library.owner, "artist-query")),
+                "Search this artist’s songs",
+                catalog,
+                rows,
+            );
+            let mut events = Vec::new();
+            library_list(
+                ui,
+                "artist-songs",
+                ListContext {
+                    catalog,
+                    art: &mut self.art,
+                    prefs: &mut self.settings.columns,
+                    local: &self.listening.tracks,
+                    now,
+                    selected: self.selected,
+                    filter: Some(&self.song_filter),
+                    via_from: None,
+                },
+                rows,
+                &[],
+                ListStyle {
+                    number: Number::Index,
+                    artist: true,
+                    album: true,
+                    year: true,
+                    removable: false,
+                },
+                None,
+                &mut events,
+            );
+            row_actions(catalog, rows, events, &mut self.selected, None, actions);
+            return;
+        }
+        let reset = album_sort_controls(
+            ui,
+            &mut self.settings.discography_sort,
+            &mut self.settings.discography_reversed,
+            false,
+        );
+        let sort = self.settings.discography_sort;
+        let albums = catalog
+            .discography_order(
+                key,
+                role,
+                sort,
+                self.settings.discography_reversed,
+                reset && sort == AlbumSort::Random,
+            )
+            .expect("current artist");
+        ui.add_space(10.0);
         album_grid(
             ui,
             AlbumGrid {
                 salt: "artist-albums",
-                reset: false,
-                detail: None,
+                reset,
+                detail: matches!(sort, AlbumSort::Added | AlbumSort::Rating).then_some(sort),
                 sections: None,
                 size: self.settings.cover_size,
             },
             catalog,
             &mut self.art,
-            &credits.albums,
+            &albums,
             playing_album,
             actions,
         );
@@ -3922,13 +4270,14 @@ impl App {
             CollectionHeader {
                 eyebrow: "PLAYLIST",
                 title: &playlist.title,
+                favourite_artist: None,
                 link: None,
                 meta: &subtitle,
                 description: &playlist.description,
             },
             |ui, rect| playlist_cover(ui, rect, playlist.artwork, &detail.covers, art, catalog),
             |_| (),
-            |ui| collection_buttons(ui, rows, None, actions),
+            |ui| collection_buttons(ui, rows, CollectionOptions::Plain, actions),
         );
         ui.add_space(20.0);
         if rows.is_empty() {
@@ -3945,6 +4294,13 @@ impl App {
         let mut events = Vec::new();
         // Each playlist keeps its own scroll position.
         ui.push_id(playlist.id, |ui| {
+            self.song_filter.show(
+                ui,
+                ui.make_persistent_id((&catalog.library.owner, "playlist-query")),
+                "Search this playlist by title, artist or album",
+                catalog,
+                rows,
+            );
             library_list(
                 ui,
                 "playlist",
@@ -3955,6 +4311,7 @@ impl App {
                     local: &self.listening.tracks,
                     now,
                     selected,
+                    filter: Some(&self.song_filter),
                     via_from: None,
                 },
                 rows,
@@ -4202,6 +4559,7 @@ impl App {
                                     local: &self.listening.tracks,
                                     now,
                                     selected,
+                                    filter: None,
                                     via_from: Some(results.via_album_artist),
                                 };
                                 let prefs = ColumnPrefs {
@@ -4376,6 +4734,7 @@ impl App {
                         local: &self.listening.tracks,
                         now,
                         selected,
+                        filter: None,
                         via_from: Some(results.via_album_artist),
                     },
                     &results.tracks[..shown],

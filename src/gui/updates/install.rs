@@ -40,8 +40,7 @@ impl Method {
         let exe = std::env::current_exe().map_err(|_| "Could not locate this installation")?;
         #[cfg(target_os = "macos")]
         {
-            let app=exe.ancestors().nth(3).filter(|p|p.extension().is_some_and(|e|e=="app") &&
-                p.join("Contents/MacOS/tagcast-player")==exe)
+            let app = crate::gui::macos_app_bundle(&exe)
                 .ok_or("In-app installation requires a Tagcast Lite app bundle. Source builds are updated with Git.")?;
             if app
                 .components()

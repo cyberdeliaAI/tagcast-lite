@@ -21,6 +21,7 @@ pub struct Album {
     pub seconds: f64,
     pub search: String,
     genre_indices: Vec<usize>,
+    tag_indices: Vec<usize>,
     sort_artist: String,
     sort_name: String,
     added: u64,
@@ -50,6 +51,7 @@ impl Album {
             seconds: 0.0,
             search: String::new(),
             genre_indices: Vec::new(),
+            tag_indices: Vec::new(),
             sort_artist: String::new(),
             sort_name: String::new(),
             added,
@@ -238,6 +240,31 @@ fn edition_note(suffix: &str) -> String {
         .join(" ")
 }
 
+fn sort_albums(albums: &[Album], order: &mut [usize], sort: AlbumSort, reversed: bool) {
+    let descending = sort.descending(reversed);
+    if sort == AlbumSort::Random {
+        fastrand::shuffle(order);
+    } else {
+        order.sort_unstable_by(|&a, &b| {
+            let (a, b) = (&albums[a], &albums[b]);
+            let primary = match sort {
+                AlbumSort::Artist => directed(a.sort_artist.cmp(&b.sort_artist), descending),
+                AlbumSort::Title => directed(a.sort_name.cmp(&b.sort_name), descending),
+                AlbumSort::Year => compare_known(a.year, b.year, descending),
+                AlbumSort::Added => compare_known(a.added, b.added, descending),
+                AlbumSort::Rating => compare_known(a.rating, b.rating, descending),
+                AlbumSort::Random => unreachable!(),
+            };
+            let tie = if sort == AlbumSort::Title {
+                a.sort_artist.cmp(&b.sort_artist)
+            } else {
+                a.sort_name.cmp(&b.sort_name)
+            };
+            primary.then(tie).then_with(|| a.id.cmp(&b.id))
+        });
+    }
+}
+
 fn compare_known<T: Ord + Default + PartialEq>(a: T, b: T, descending: bool) -> Ordering {
     (a == T::default())
         .cmp(&(b == T::default()))
@@ -348,6 +375,14 @@ pub struct PlaylistDetail {
     pub covers: Vec<u64>,
 }
 
+struct DiscographyOrder {
+    artist: usize,
+    role: ArtistRole,
+    sort: AlbumSort,
+    reversed: bool,
+    albums: Arc<Vec<usize>>,
+}
+
 pub struct Catalog {
     pub library: Library,
     pub by_id: HashMap<u64, usize>,
@@ -359,10 +394,12 @@ pub struct Catalog {
     pub album_index: HashMap<u64, usize>,
     set_by_track: HashMap<u64, usize>,
     genre_labels: Vec<String>,
+    tag_labels: Vec<String>,
     pub artists: Vec<Artist>,
     artist_index: HashMap<String, usize>,
     artist_counts: [usize; 2],
     pub total_seconds: f64,
+    discography: Option<DiscographyOrder>,
     album_orders: HashMap<(AlbumSort, bool), Arc<Vec<usize>>>,
     song_orders: HashMap<(SongSort, bool), Arc<Vec<usize>>>,
     /// Names sort as if a leading "The" were not there.
@@ -616,6 +653,7 @@ impl Catalog {
             playlist_count += usize::from(!list.folder);
         }
         let mut catalog = Self {
+            tag_labels: library.tags.keys().cloned().collect(),
             genre_labels: library.genres.keys().cloned().collect(),
             library,
             by_id,
@@ -630,29 +668,150 @@ impl Catalog {
             artist_index,
             artist_counts,
             total_seconds,
+            discography: None,
             album_orders: HashMap::new(),
             song_orders: HashMap::new(),
             ignore_the,
         };
-        catalog.index_album_genres();
+        catalog.index_album_labels();
         catalog
     }
 
-    fn index_album_genres(&mut self) {
-        for (genre, ids) in self.library.genres.values().enumerate() {
-            for &id in ids {
-                let Some(album) = self
-                    .track_index(id)
-                    .and_then(|index| self.album_slot(self.track(index)))
-                else {
-                    continue;
-                };
-                let genres = &mut self.albums[album].genre_indices;
-                if genres.last() != Some(&genre) {
-                    genres.push(genre);
+    fn index_album_labels(&mut self) {
+        for (tags, groups) in [(false, &self.library.genres), (true, &self.library.tags)] {
+            for (label, ids) in groups.values().enumerate() {
+                for &id in ids {
+                    let Some(slot) = self
+                        .track_index(id)
+                        .and_then(|i| self.album_slot(self.track(i)))
+                    else {
+                        continue;
+                    };
+                    let album = &mut self.albums[slot];
+                    let indices = if tags {
+                        &mut album.tag_indices
+                    } else {
+                        &mut album.genre_indices
+                    };
+                    if indices.last() != Some(&label) {
+                        indices.push(label);
+                    }
                 }
             }
         }
+    }
+
+    pub fn match_song_positions(&self, tracks: &[usize], query: &str) -> Vec<usize> {
+        let query = fold(query.trim());
+        let words: Vec<_> = query.split_whitespace().collect();
+        if words.is_empty() {
+            return Vec::new();
+        }
+        tracks
+            .iter()
+            .enumerate()
+            .filter_map(|(pos, &i)| {
+                let text = &self.track(i).search;
+                words.iter().all(|word| text.contains(word)).then_some(pos)
+            })
+            .collect()
+    }
+
+    pub fn album_tags(&self, index: usize) -> impl Iterator<Item = &str> {
+        self.albums[index]
+            .tag_indices
+            .iter()
+            .map(|&i| self.tag_labels[i].as_str())
+    }
+
+    pub fn favourite_artist_slots(&self, keys: &[String]) -> Vec<usize> {
+        let mut slots: Vec<_> = keys
+            .iter()
+            .filter_map(|key| self.artist_index.get(key).copied())
+            .filter(|&i| self.artists[i].credits(ArtistRole::Album).is_some())
+            .collect();
+        slots.sort_unstable();
+        slots.dedup();
+        slots
+    }
+
+    pub fn local_discovery(&self, key: &str, role: ArtistRole) -> Vec<(usize, String)> {
+        let Some(credits) = self.artist_by_key(key, role).and_then(|a| a.credits(role)) else {
+            return vec![];
+        };
+        let own: HashSet<_> = [ArtistRole::Album, ArtistRole::Track]
+            .into_iter()
+            .filter_map(|r| self.artist_by_key(key, r)?.credits(r))
+            .flat_map(|c| c.albums.iter().copied())
+            .collect();
+        let genres: HashSet<_> = credits
+            .albums
+            .iter()
+            .flat_map(|&i| self.albums[i].genre_indices.iter().copied())
+            .collect();
+        let mut matches: Vec<_> = self
+            .albums
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| !own.contains(i))
+            .filter_map(|(i, a)| {
+                let shared = a
+                    .genre_indices
+                    .iter()
+                    .filter(|g| genres.contains(g))
+                    .count();
+                (shared > 0).then_some((
+                    std::cmp::Reverse(shared),
+                    std::cmp::Reverse(a.rating),
+                    &a.sort_name,
+                    a.id,
+                    i,
+                ))
+            })
+            .collect();
+        matches.sort_unstable();
+        let mut artists = HashSet::new();
+        matches
+            .into_iter()
+            .filter(|&(_, _, _, _, i)| artists.insert(&self.albums[i].sort_artist))
+            .take(12)
+            .map(|(_, _, _, _, i)| {
+                let labels: Vec<_> = self.albums[i]
+                    .genre_indices
+                    .iter()
+                    .filter(|g| genres.contains(g))
+                    .take(3)
+                    .map(|&g| self.genre_labels[g].as_str())
+                    .collect();
+                (i, format!("Shared genres: {}", labels.join(" · ")))
+            })
+            .collect()
+    }
+
+    pub fn similar_artist_albums(
+        &self,
+        key: &str,
+        role: ArtistRole,
+        names: &[String],
+    ) -> Vec<(usize, String)> {
+        let Some(credits) = self.artist_by_key(key, role).and_then(|a| a.credits(role)) else {
+            return vec![];
+        };
+        let mut seen: HashSet<_> = credits.albums.iter().copied().collect();
+        names
+            .iter()
+            .filter_map(|name| {
+                let artist = self.artist_by_name(name, ArtistRole::Album)?;
+                if artist.key == key {
+                    return None;
+                }
+                let albums = &artist.credits(ArtistRole::Album)?.albums;
+                let index = *albums.iter().find(|i| !seen.contains(*i))?;
+                seen.insert(index);
+                Some((index, format!("Similar artist · {}", artist.name)))
+            })
+            .take(12)
+            .collect()
     }
 
     /// The edition note every song on an album shares, like "2010 Remaster".
@@ -864,37 +1023,73 @@ impl Catalog {
 
     pub fn album_order(&mut self, sort: AlbumSort, reversed: bool) -> Arc<Vec<usize>> {
         let albums = &self.albums;
-        let descending = sort.descending(reversed);
         self.album_orders
             .entry((sort, reversed))
             .or_insert_with(|| {
                 let mut order: Vec<usize> = (0..albums.len()).collect();
-                if sort == AlbumSort::Random {
-                    fastrand::shuffle(&mut order);
-                } else {
-                    order.sort_unstable_by(|&a, &b| {
-                        let (a, b) = (&albums[a], &albums[b]);
-                        let primary = match sort {
-                            AlbumSort::Artist => {
-                                directed(a.sort_artist.cmp(&b.sort_artist), descending)
-                            }
-                            AlbumSort::Title => directed(a.sort_name.cmp(&b.sort_name), descending),
-                            AlbumSort::Year => compare_known(a.year, b.year, descending),
-                            AlbumSort::Added => compare_known(a.added, b.added, descending),
-                            AlbumSort::Rating => compare_known(a.rating, b.rating, descending),
-                            AlbumSort::Random => unreachable!(),
-                        };
-                        let tie = if sort == AlbumSort::Title {
-                            a.sort_artist.cmp(&b.sort_artist)
-                        } else {
-                            a.sort_name.cmp(&b.sort_name)
-                        };
-                        primary.then(tie).then_with(|| a.id.cmp(&b.id))
-                    });
-                }
+                sort_albums(albums, &mut order, sort, reversed);
                 Arc::new(order)
             })
             .clone()
+    }
+
+    /// Cache only the open discography. Library replacement also replaces the indices.
+    pub fn discography_order(
+        &mut self,
+        key: &str,
+        role: ArtistRole,
+        sort: AlbumSort,
+        reversed: bool,
+        reshuffle: bool,
+    ) -> Option<Arc<Vec<usize>>> {
+        let artist = *self.artist_index.get(key)?;
+        let previous = self.discography.as_ref().filter(|order| {
+            (order.artist, order.role, order.sort, order.reversed) == (artist, role, sort, reversed)
+        });
+        if let Some(previous) = previous
+            && !reshuffle
+        {
+            return Some(previous.albums.clone());
+        }
+        let mut albums = self.artists[artist].credits(role)?.albums.clone();
+        sort_albums(&self.albums, &mut albums, sort, reversed);
+        if sort == AlbumSort::Random
+            && albums.len() > 1
+            && previous.is_some_and(|p| *p.albums == albums)
+        {
+            albums.swap(0, 1);
+        }
+        let albums = Arc::new(albums);
+        self.discography = Some(DiscographyOrder {
+            artist,
+            role,
+            sort,
+            reversed,
+            albums: albums.clone(),
+        });
+        Some(albums)
+    }
+
+    /// Credits are built one displayed album at a time in disc and track order.
+    /// Move whole blocks so a guest appearance only queues the credited songs.
+    pub fn artist_album_tracks(&self, credits: &ArtistCredits, shuffle: bool) -> Vec<usize> {
+        let album = |track: usize| {
+            self.album_slot(self.track(track))
+                .expect("catalogued artist track")
+        };
+        let mut blocks: Vec<_> = credits
+            .tracks
+            .chunk_by(|&a, &b| album(a) == album(b))
+            .collect();
+        if shuffle {
+            fastrand::shuffle(&mut blocks);
+        } else {
+            blocks.sort_by_key(|block| {
+                let album = &self.albums[album(block[0])];
+                (album.year == 0, album.year, &album.sort_name, album.id)
+            });
+        }
+        blocks.concat()
     }
 
     pub fn song_order(&mut self, sort: SongSort, descending: bool) -> Arc<Vec<usize>> {
@@ -1104,7 +1299,7 @@ pub fn count(n: usize, one: &str, many: &str) -> String {
     }
 }
 
-fn group_digits(n: usize) -> String {
+pub(super) fn group_digits(n: usize) -> String {
     let text = n.to_string();
     let mut out = String::new();
     for (i, ch) in text.chars().enumerate() {
@@ -1187,6 +1382,98 @@ mod tests {
             .iter()
             .map(|&index| catalog.track(index).id)
             .collect()
+    }
+
+    #[test]
+    fn artist_playback_keeps_discs_together_and_respects_track_credits() {
+        let mut raw = two_discs();
+        let data = &mut raw["library"];
+        data["artists"]["3"] = json!({"name":"Guest"});
+        data["albums"]["30"] =
+            json!({"name":"Earlier", "year":1990, "artist_id":1, "tracks":[301]});
+        data["tracks"]["301"] = json!({"title":"Duet", "artist_id":3, "album_id":30,
+                                      "track":1, "file":"/128/a/301"});
+        // The guest sings one song on each disc and one on the earlier release.
+        for id in ["102", "201"] {
+            data["tracks"][id]["artist_id"] = json!(3);
+        }
+        let catalog = Catalog::new(Library::parse(&raw).unwrap());
+        for (role, artist, set) in [
+            (ArtistRole::Album, "An Artist", vec![101, 102, 201, 202]),
+            (ArtistRole::Track, "Guest", vec![102, 201]),
+        ] {
+            let credits = catalog
+                .artist_by_name(artist, role)
+                .unwrap()
+                .credits(role)
+                .unwrap();
+            let ids = |shuffle| {
+                catalog
+                    .artist_album_tracks(credits, shuffle)
+                    .into_iter()
+                    .map(|i| catalog.track(i).id)
+                    .collect::<Vec<_>>()
+            };
+            let earlier_first = [&[301][..], &set].concat();
+            let set_first = [&set[..], &[301]].concat();
+            assert_eq!(ids(false), earlier_first);
+            for _ in 0..16 {
+                let queue = ids(true);
+                assert!(queue == earlier_first || queue == set_first, "{queue:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn discography_sorts_the_open_artist_independently_of_the_albums_grid() {
+        let mut raw = two_discs();
+        raw["library"]["albums"]["30"] = json!({"name":"A first album", "year":1980,
+            "rating":5, "artist_id":1, "tracks":[301]});
+        raw["library"]["tracks"]["301"] = json!({"title":"New upload", "album_id":30, "artist_id":1,
+            "uploaded_on":"2025-01-02", "file":"/128/a/301"});
+        raw["library"]["artists"]["9"] = json!({"name":"Other artist"});
+        raw["library"]["albums"]["90"] = json!({"name":"Elsewhere", "artist_id":9, "tracks":[901]});
+        raw["library"]["tracks"]["901"] =
+            json!({"title":"Other song", "album_id":90, "artist_id":9, "file":"/128/a/901"});
+        let mut catalog = Catalog::new(Library::parse(&raw).unwrap());
+        let global = catalog.album_order(AlbumSort::Random, false);
+        let role = ArtistRole::Album;
+        let key = "an artist";
+        for (sort, first) in [
+            (AlbumSort::Title, 30),
+            (AlbumSort::Year, 10),
+            (AlbumSort::Added, 30),
+            (AlbumSort::Rating, 30),
+        ] {
+            let forward = catalog
+                .discography_order(key, role, sort, false, false)
+                .unwrap();
+            let reverse = catalog
+                .discography_order(key, role, sort, true, false)
+                .unwrap();
+            assert_eq!(forward.len(), 2);
+            assert_eq!(catalog.albums[forward[0]].id, first);
+            assert_eq!(forward[0], reverse[1]);
+        }
+        let first = catalog
+            .discography_order(key, role, AlbumSort::Random, false, false)
+            .unwrap();
+        let same = catalog
+            .discography_order(key, role, AlbumSort::Random, false, false)
+            .unwrap();
+        assert!(Arc::ptr_eq(&first, &same));
+        let next = catalog
+            .discography_order(key, role, AlbumSort::Random, false, true)
+            .unwrap();
+        assert_ne!(first, next);
+        assert!(Arc::ptr_eq(
+            &global,
+            &catalog.album_order(AlbumSort::Random, false)
+        ));
+        let other = catalog
+            .discography_order("other artist", role, AlbumSort::Year, false, false)
+            .unwrap();
+        assert_eq!(&**other, &[catalog.album_index[&90]]);
     }
 
     #[test]
@@ -1426,6 +1713,51 @@ mod tests {
         }))
         .unwrap();
         Catalog::new(library)
+    }
+
+    #[test]
+    fn playlist_search_returns_positions_including_repeated_occurrences() {
+        let c = sample();
+        let indices: Vec<_> = [1, 4, 2, 4, 3].map(|id| c.track_index(id).unwrap()).into();
+        assert_eq!(c.match_song_positions(&indices, "  bjork   VENUS "), [1, 3]);
+        assert_eq!(c.match_song_positions(&indices, "disintegration"), [0, 2]);
+        assert!(
+            c.match_song_positions(&indices, "nothing like this")
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn album_chips_resolve_merged_disc_tags_to_the_existing_browse_group() {
+        let c = Catalog::new(Library::parse(&two_discs()).unwrap());
+        let index = c.album_index[&10];
+        assert_eq!(c.album_tags(index).collect::<Vec<_>>(), ["Both"]);
+        assert!(
+            c.group_album_slots(&BrowseGroup::Tag("Both".into()))
+                .contains(&index)
+        );
+        assert!(
+            c.group_album_slots(&BrowseGroup::Year(1998))
+                .contains(&index)
+        );
+    }
+
+    #[test]
+    fn favourites_and_discovery_use_album_credits_and_existing_albums() {
+        let c = sample();
+        let role = ArtistRole::Album;
+        let favs = ["guest", "bjork", "missing", "bjork"].map(String::from);
+        let slots = c.favourite_artist_slots(&favs);
+        assert_eq!(slots.len(), 1);
+        assert_eq!(c.artists[slots[0]].name, "Björk");
+        let debut = c.album_index[&20];
+        let found = c.local_discovery("the cure", role);
+        assert_eq!(found, [(debut, "Shared genres: Rock".to_owned())]);
+        let remote = ["The Cure", "Björk", "Guest", "Bj", "unknown"].map(String::from);
+        assert_eq!(
+            c.similar_artist_albums("the cure", role, &remote),
+            [(debut, "Similar artist · Björk".to_owned())]
+        );
     }
 
     #[test]

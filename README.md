@@ -48,7 +48,7 @@ The cask is maintained in the [Cyberdelia Homebrew tap](https://github.com/cyber
 
 ## Screenshots
 
-![Now playing for Night Boat To Cairo by Madness, with the cover, quality tags, the visualiser and synced lyrics](docs/screenshots/now-playing.jpg)
+![Now playing for Night Boat To Cairo by Madness, with the cover, quality tags and synced lyrics](docs/screenshots/now-playing.jpg)
 
 ### Album
 
@@ -104,8 +104,8 @@ When upgrading from 0.3.6 or earlier, sign in once to authorize Tagcast Lite's
 own iBroadcast registration. Use the same iBroadcast account to access your
 locally saved favourites, queue and listening history.
 
-- **Sidebar:** Library (Songs, Albums, Artists) and Listen (Favourites, Recently played,
-  Browse) stay in place while the playlists scroll. Drag the sidebar's edge to make room for
+- **Sidebar:** Listen (Now playing, Favourites, Recently played, Browse) sits above Library
+  (Songs, Albums, Artists). Both stay in place while the playlists scroll. Drag the sidebar's edge to make room for
   long playlist names, or hide it with the sidebar button at its top (⌥⌘S). Browse by genre, tag or year. Search finds artists, albums, songs and
   playlists as you type; ⌘K jumps to it.
 - **Search:** the All tab shows the top result, the best four songs, the
@@ -116,15 +116,22 @@ locally saved favourites, queue and listening history.
 - **Playlists:** the iBroadcast description appears beneath the playlist title when available.
   Opening a playlist loads its custom iBroadcast cover. If the cover is missing or unavailable,
   Lite shows up to four different album covers in track order. In the sidebar a playlist shows
-  its custom cover or a colour of its own.
+  its custom cover or a colour of its own. Use the playlist search field to filter by song title,
+  artist or album. Playing a match starts at that occurrence in the original playlist.
 - **Artists:** everyone credited on a song. Turn on **Only album artists** to list album
-  credits instead. Cards open the albums for that role. Play on a track artist page queues
-  that artist's credited songs. The page has search, Name and Random sorting, and
-  iBroadcast portraits where available. Click Name again to reverse the order, or Random
-  to reshuffle.
+  credits instead. Search the artist grid, click Name again to reverse the order or
+  click Random to reshuffle. Artist portraits come from iBroadcast where available.
+  Open an artist and switch between **Albums**, **Songs**, **About** and **Similar**. The discography starts
+  with the newest releases. It remembers its own sort by title, year, date added,
+  rating or random order. **Shuffle** mixes songs. **Shuffle albums** mixes whole
+  albums and keeps their disc and track order. On narrow windows, find it under
+  **More**, alongside **Play in release order**. On a track artist page these
+  playback commands include only the songs credited to that artist. Search within the
+  **Songs** tab, or star an album artist to find them under **Favourites → Artists**.
+  Artist favourites are saved on this computer for your iBroadcast account.
 - **Albums:** click a cover to open it. Hover a cover and click its
   play button to play it right away.
-  Click a genre on the album page to browse the albums in that genre. Beside
+  Click the release year, a genre or a #tag to see the other albums in that group. Beside
   the songs, a Details card lists the release year, an edition note all songs
   share (such as "2010 Remaster"), the file format, length, upload date and
   rating, with more albums by the same artist below it. On a narrow window
@@ -164,10 +171,13 @@ locally saved favourites, queue and listening history.
   player records tracks locally after ten seconds of output. Mark local album
   favourites on the album page and local song favourites in the player bar.
 - **Toolbar:** Back sits at the top of the page, level with the window buttons
-  on macOS. While a song plays, the button beside it opens Now playing.
-- **Now playing:** click the cover in the player bar or the toolbar button, or press ⌘L, for a
-  large cover on a colour taken from it, the song's details and a panel with
-  lyrics or the next three songs. Esc, the cover or **Back to library** closes it.
+  on macOS. On a detail page, the link above the title takes you back to the playlist,
+  artist, search results or other view you opened it from. While a song plays, the button beside it opens Now playing.
+- **Now playing:** choose **Now playing** in the sidebar, click the cover in the player bar or press ⌘L for a
+  view of the current song, its cover and album details. Lyrics sit beside the
+  song on a wide window and beneath it on a narrow one. The full play queue
+  follows, with the current song highlighted. Double-click a row to play it.
+  Esc, the player bar cover or **Back to library** closes the view.
 - **Quality:** 128 kbps is the default. With Premium, the format pill and
   **Settings → Playback** offer 96, 192, 256 and 320 kbps and Original. A change restarts the current
   track at the same position.
@@ -182,10 +192,23 @@ to follow playback again.
 Click the gear at the bottom of the sidebar to open Settings. Your account button
 next to it opens Account, Settings and Sign out.
 Under **Playback** you can choose the streaming quality, turn gapless playback
-on or off, turn on lyrics or the visualiser for Now playing, and pick the audio
+on or off, turn on lyrics for Now playing, and pick the audio
 output: the system default or a specific device. **Reconnect** opens it again,
 for example after plugging in headphones. Open **Account** to see your plan
 and library counts, reload the library with **Reload**, or **Sign out**.
+
+From an artist page, open the **Similar** tab to find albums by other artists in your library
+with shared genres. Open a recommendation by its cover or title, play the album, or
+choose **Play next** or **Add to queue**. An optional **Last.fm Pro**
+source appears when you save an API key in **Settings → Discovery**. Selecting that source
+sends the artist name to Last.fm and shows albums you own by similar artists.
+Removing the key hides that source again.
+
+For biographies and album notes, enable **Background from TheAudioDB** in
+**Settings → Discovery**. Open the **About** tab on an artist page or **About this
+album** beneath the album details. Lite looks up the artist name and, for an album,
+the title. It shows English text with a source link when it finds one exact match.
+Successful lookups are cached locally for 30 days and missing entries for one day.
 
 Choose **Appearance** to switch between Dark, Light and System and pick a colour
 theme from the preview tiles. Every theme has a light and a dark version; Mode
@@ -273,8 +296,7 @@ credentials or audio. Lyrics found, and songs without lyrics, are kept in the
 `lyrics` folder of the app's data folder, so each song is looked up once; a
 song without lyrics is tried again after a week. Lyrics are shown only and
 never written to iBroadcast. Synced lyrics follow the music; click a line to
-play from there. The optional visualiser analyses the sound only while it is
-on and Now playing is open.
+play from there.
 
 ## Build and check
 

@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.6.0
+
+Artist pages, discovery and the Now playing layout get an update.
+
+- **Artist pages.** Switch between Albums, Songs, About and Similar. Sort an artist's albums by title, release year, date added, rating or random order. Search within the Songs tab, and use **Shuffle albums** to mix whole albums while keeping their disc and track order.
+- **Discovery.** Find albums in your library by artists with shared genres. Play a recommendation or add it to the queue from its card. You can also use Last.fm Pro with your own API key. Enable TheAudioDB in **Settings → Discovery** to read artist biographies and album notes.
+- **Now playing.** Open it from the Listen section of the sidebar. See the song title, cover and album details together, with synced lyrics beside them when the window is wide enough. The full queue sits below with the current song highlighted. Choose **Jump to current** to return after scrolling. The visualiser has been removed.
+- **Playlists and album browsing.** Filter a playlist by song, artist or album. Play a match to continue from its place in the original playlist. Click an album's year, genre or tag to browse related albums.
+- **Favourites and navigation.** Star an album artist to find them under **Favourites → Artists**. The back link on detail pages returns to the view you came from and restores its browsing context.
+- **macOS.** The Dock uses the app bundle's icon, which fixes the extra border around the artwork.
+
 ## 0.5.0
 
 A redesign of the whole player.

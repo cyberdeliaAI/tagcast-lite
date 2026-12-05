@@ -14,6 +14,7 @@ pub struct Listening {
     pub queue: Option<SavedQueue>,
     pub recent: Vec<u64>,
     pub albums: Vec<u64>,
+    pub artists: Vec<String>,
     /// Songs starred in the player bar, kept on this computer only.
     pub tracks: Vec<u64>,
 }
@@ -31,6 +32,7 @@ impl Listening {
         }
         let mut data: Self = serde_json::from_reader(BufReader::new(file)).unwrap_or_default();
         data.recent.truncate(HISTORY_LIMIT);
+        data.artists.truncate(10_000);
         data.albums.truncate(10_000);
         data.tracks.truncate(10_000);
         data

@@ -3,6 +3,7 @@
 mod appearance;
 mod artwork;
 mod catalog;
+mod discovery;
 mod grid;
 mod listening;
 mod media;
@@ -65,6 +66,25 @@ fn name_process() {
     NSProcessInfo::processInfo().setProcessName(&NSString::from_str(APP_NAME));
 }
 
+#[cfg(target_os = "macos")]
+fn macos_app_bundle(exe: &Path) -> Option<&Path> {
+    exe.ancestors().nth(3).filter(|app| {
+        app.extension().is_some_and(|ext| ext == "app")
+            && exe.ends_with("Contents/MacOS/tagcast-player")
+    })
+}
+
+fn window_icon() -> egui::IconData {
+    // Let macOS use the bundle's multi-resolution icon. Replacing it at runtime
+    // with an NSImage makes the Dock frame the artwork a second time.
+    #[cfg(target_os = "macos")]
+    if std::env::current_exe().is_ok_and(|exe| macos_app_bundle(&exe).is_some()) {
+        return egui::IconData::default();
+    }
+    eframe::icon_data::from_png_bytes(include_bytes!("../../assets/icon-256.png"))
+        .expect("bundled window icon")
+}
+
 fn preferences() -> Option<PathBuf> {
     let target = data_dir()?.join("app.ron");
     let previous = [APP_ID, APP_NAME, "Tagcast Player"]
@@ -106,6 +126,34 @@ fn copy_preferences(from: &Path, to: &Path) -> std::io::Result<()> {
 mod preferences_tests {
     use super::*;
 
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn packaged_app_uses_the_bundle_icon_and_source_runs_use_the_png() {
+        let app = Path::new("/Applications/Tagcast Lite.app");
+        let binary = app.join("Contents/MacOS/tagcast-player");
+        assert_eq!(macos_app_bundle(&binary), Some(app));
+        assert_eq!(
+            macos_app_bundle(Path::new("/tmp/target/debug/tagcast-player")),
+            None
+        );
+        assert_eq!(
+            macos_app_bundle(&app.join("Contents/Helpers/tagcast-player")),
+            None
+        );
+    }
+
+    #[test]
+    fn existing_album_sort_preferences_get_independent_discography_defaults() {
+        let settings: Settings = serde_json::from_value(serde_json::json!({
+            "album_sort": "Title", "album_sort_reversed": true
+        }))
+        .unwrap();
+        assert_eq!(settings.discography_sort, AlbumSort::Year);
+        assert!(!settings.discography_reversed);
+        assert_eq!(settings.album_sort, AlbumSort::Title);
+        assert!(settings.album_sort_reversed);
+    }
+
     #[test]
     fn migrates_preferences_without_replacing_existing_settings() {
         let folder = tempfile::tempdir().unwrap();
@@ -126,18 +174,15 @@ pub fn run(options: Options) -> std::result::Result<(), Box<dyn Error>> {
     name_process();
     // The three title bar settings only act on macOS: the sidebar and page
     // run to the top edge, and the title stays out of the window.
-    let mut viewport = egui::ViewportBuilder::default()
+    let viewport = egui::ViewportBuilder::default()
         .with_title(APP_NAME)
         .with_app_id(APP_ID)
         .with_inner_size([1200.0, 780.0])
         .with_min_inner_size(mini::FULL_MIN)
         .with_fullsize_content_view(true)
         .with_titlebar_shown(false)
-        .with_title_shown(false);
-    if let Ok(icon) = eframe::icon_data::from_png_bytes(include_bytes!("../../assets/icon-256.png"))
-    {
-        viewport = viewport.with_icon(icon);
-    }
+        .with_title_shown(false)
+        .with_icon(window_icon());
     #[cfg(debug_assertions)]
     let fixture_preferences = std::env::var_os("TAGCAST_PLAYER_FIXTURE")
         .map(|_| tempfile::NamedTempFile::new())
@@ -193,6 +238,9 @@ struct Settings {
     shuffle: bool,
     album_sort: AlbumSort,
     album_sort_reversed: bool,
+    background_info: bool,
+    discography_sort: AlbumSort,
+    discography_reversed: bool,
     artist_sort: ArtistSort,
     track_artist_sort: ArtistSort,
     gapless: bool,
@@ -208,8 +256,6 @@ struct Settings {
     columns: views::ColumnPrefs,
     /// Look up lyrics on LRCLIB for Now playing. Off until the listener turns it on.
     lyrics: bool,
-    /// Moving bars in Now playing.
-    visualiser: bool,
     /// The chosen audio output by name; `None` follows the system default.
     output_device: Option<String>,
     /// The sidebar is hidden, leaving the page the whole width.
@@ -226,6 +272,9 @@ impl Default for Settings {
             shuffle: false,
             album_sort: AlbumSort::Artist,
             album_sort_reversed: false,
+            background_info: false,
+            discography_sort: AlbumSort::Year,
+            discography_reversed: false,
             artist_sort: ArtistSort::default(),
             track_artist_sort: ArtistSort::default(),
             gapless: false,
@@ -236,7 +285,6 @@ impl Default for Settings {
             cover_size: grid::CoverSize::default(),
             columns: views::ColumnPrefs::default(),
             lyrics: false,
-            visualiser: false,
             output_device: None,
             sidebar_hidden: false,
         }
@@ -295,7 +343,16 @@ pub enum Page {
     Search,
     Browse,
     BrowseAlbums(BrowseGroup),
+    Background(discovery::Subject),
     Collection(Collection),
+}
+
+struct Visit {
+    page: Page,
+    now_open: bool,
+    selected: Option<u64>,
+    search: Option<(String, views::SearchTab, usize)>,
+    album_sort: Option<(AlbumSort, bool)>,
 }
 
 #[derive(Clone, PartialEq, Eq, Hash, Debug)]
@@ -340,6 +397,10 @@ pub enum Action {
     Reload,
     SignOut,
     ToggleFavourite(u64),
+    ToggleFavouriteArtist(String),
+    SetBackground(bool),
+    SaveLastFmKey(String),
+    OpenDiscoverySettings,
     /// Stars or unstars a song on this computer.
     ToggleFavouriteTrack(u64),
     ToggleGapless,
@@ -356,7 +417,6 @@ pub enum Action {
     ToggleNowPlaying,
     ToggleSidebar,
     SetLyrics(bool),
-    SetVisualiser(bool),
     /// Plays through the named output, or the system default for `None`.
     SetOutputDevice(Option<String>),
     /// Looks lyrics up again; `true` for the wider search.
@@ -456,8 +516,6 @@ pub struct App {
     /// The Now playing view covers the page.
     now_open: bool,
     now: now::NowState,
-    /// The audio output keeps samples for the visualiser.
-    scope_on: bool,
     /// Audio outputs to choose from in Settings.
     devices: Vec<String>,
     /// Settings was open last frame.
@@ -470,12 +528,14 @@ pub struct App {
     media_attempted: bool,
     browse: Browse,
     artist_browsers: [ArtistBrowser; 2],
+    discovery: discovery::Panel,
+    song_filter: views::SongFilter,
     collection_rows: Option<(Collection, Arc<Vec<usize>>)>,
     ending_handled: bool,
     ordered_album: bool,
     settings: Settings,
     page: Page,
-    history: Vec<Page>,
+    history: Vec<Visit>,
     query: String,
     /// What the sidebar search field shows while search results are not on screen.
     search_draft: String,
@@ -552,7 +612,6 @@ impl App {
             queue_overlay: false,
             now_open: false,
             now: now::NowState::new(),
-            scope_on: false,
             devices: Vec::new(),
             settings_shown: false,
             listening: listening::Listening::default(),
@@ -563,6 +622,8 @@ impl App {
             media_attempted: false,
             browse: Browse::default(),
             artist_browsers: Default::default(),
+            discovery: Default::default(),
+            song_filter: Default::default(),
             collection_rows: None,
             ending_handled: false,
             ordered_album: false,
@@ -732,7 +793,10 @@ impl App {
         self.player.stop();
         self.queue.clear();
         self.queue_scroll.resume();
+        self.now.queue_scroll.resume();
         self.ordered_album = false;
+        self.song_filter = Default::default();
+        self.discovery.reset();
         self.catalog = None;
         self.source = None;
         self.library_error = None;
@@ -829,6 +893,8 @@ impl App {
         for browser in &mut self.artist_browsers {
             browser.rows = None;
         }
+        self.song_filter = Default::default();
+        self.discovery.reset();
         self.catalog = Some(catalog);
     }
 
@@ -843,6 +909,7 @@ impl App {
             self.player.stop();
             self.queue.clear();
             self.queue_scroll.resume();
+            self.now.queue_scroll.resume();
             self.ordered_album = false;
             self.browse = Browse::default();
             self.artist_browsers = Default::default();
@@ -863,6 +930,20 @@ impl App {
         let valid = match &self.page {
             Page::Album(id) => catalog.album_index.contains_key(id),
             Page::Artist(role, key) => catalog.artist_by_key(key, *role).is_some(),
+            Page::Background(subject) => {
+                self.catalog
+                    .as_ref()
+                    .is_some_and(|old| old.library.owner == catalog.library.owner)
+                    && match subject {
+                        discovery::Subject::Artist(name) => [ArtistRole::Album, ArtistRole::Track]
+                            .into_iter()
+                            .any(|role| catalog.artist_by_name(name, role).is_some()),
+                        discovery::Subject::Album(artist, title) => catalog
+                            .albums
+                            .iter()
+                            .any(|a| a.name == *title && a.artist == *artist),
+                    }
+            }
             Page::Playlist(index) => self
                 .catalog
                 .as_ref()
@@ -889,6 +970,8 @@ impl App {
                 catalog::count(catalog.library.tracks.len(), "song", "songs")
             ));
         }
+        self.song_filter = Default::default();
+        self.discovery.reset();
         self.catalog = Some(catalog);
     }
 
@@ -1093,6 +1176,7 @@ impl App {
                     });
                 let tracks = self.tracks(&tracks);
                 self.queue_scroll.resume();
+                self.now.queue_scroll.resume();
                 if self
                     .queue
                     .replace(tracks, start, self.settings.shuffle)
@@ -1106,6 +1190,7 @@ impl App {
                 let was_empty = self.queue.is_empty();
                 if was_empty {
                     self.queue_scroll.resume();
+                    self.now.queue_scroll.resume();
                 }
                 let tracks = self.tracks(&tracks);
                 self.queue.add(tracks, next);
@@ -1188,7 +1273,6 @@ impl App {
                     self.now.lyrics = None;
                 }
             }
-            Action::SetVisualiser(on) => self.settings.visualiser = on,
             Action::SetOutputDevice(name) => {
                 self.settings.output_device = name;
                 self.recover_output();
@@ -1213,6 +1297,29 @@ impl App {
                 self.load_library(true);
             }
             Action::SignOut => self.sign_out(),
+            Action::OpenDiscoverySettings => {
+                self.settings_window.open(appearance::Section::Discovery)
+            }
+            Action::SetBackground(enabled) => {
+                self.settings.background_info = enabled;
+                self.discovery.reset();
+            }
+            Action::SaveLastFmKey(key) => {
+                let result = discovery::save_key(&key);
+                if result.is_ok() {
+                    self.discovery.reset();
+                }
+                self.settings_window.lastfm_saved(result, key.is_empty());
+            }
+            Action::ToggleFavouriteArtist(key) => {
+                let artists = &mut self.listening.artists;
+                if let Some(index) = artists.iter().position(|a| a == &key) {
+                    artists.remove(index);
+                } else if artists.len() < 10_000 {
+                    artists.push(key);
+                }
+                self.mark_listening();
+            }
             Action::ToggleFavourite(album) => {
                 let count = self.listening.albums.len();
                 if let Some(catalog) = &self.catalog
@@ -1266,7 +1373,6 @@ impl App {
                     thread::spawn(move || drop(old));
                     self._stream = Some(stream);
                     self.audio_error = None;
-                    self.scope_on = false;
                     if self.queue.current_entry().is_some() && snapshot.phase != Phase::Idle {
                         self.play_current(snapshot.position, true);
                     }
@@ -1334,34 +1440,74 @@ impl App {
         if self.page == Page::Search {
             self.query.clear();
         }
+        self.discovery.leave();
         self.page = page;
         self.history.clear();
     }
 
     pub fn go(&mut self, page: Page) {
-        self.now_open = false;
-        if page == self.page {
+        let now_open = std::mem::take(&mut self.now_open);
+        if page == self.page && !now_open {
             return;
         }
-        if page != Page::Search
-            && self.page == Page::Search
-            && !matches!(page, Page::Album(_) | Page::Artist(..))
-        {
-            self.query.clear();
-        }
+        self.discovery.leave();
         let previous = std::mem::replace(&mut self.page, page);
-        self.history.push(previous);
+        let search = (previous == Page::Search)
+            .then(|| (self.query.clone(), self.search_tab, self.search_shown));
+        let album_sort = match &previous {
+            Page::Albums | Page::BrowseAlbums(_) => {
+                Some((self.settings.album_sort, self.settings.album_sort_reversed))
+            }
+            Page::Artist(..) => Some((
+                self.settings.discography_sort,
+                self.settings.discography_reversed,
+            )),
+            _ => None,
+        };
+        self.history.push(Visit {
+            page: previous,
+            now_open,
+            selected: self.selected,
+            search,
+            album_sort,
+        });
         if self.history.len() > 64 {
             self.history.remove(0);
         }
     }
 
     pub fn back(&mut self) {
-        if let Some(page) = self.history.pop() {
+        if std::mem::take(&mut self.now_open) {
+            return;
+        }
+        if let Some(visit) = self.history.pop() {
+            self.discovery.leave();
             if self.page == Page::Search {
                 self.query.clear();
             }
-            self.page = page;
+            if let Some((query, tab, shown)) = visit.search {
+                self.query = query;
+                let query = self.query.trim();
+                if self.search.as_ref().is_none_or(|(q, _)| q != query)
+                    && let Some(catalog) = &self.catalog
+                {
+                    self.search = Some((query.to_owned(), Arc::new(catalog.search(query))));
+                }
+                self.search_tab = tab;
+                self.search_shown = shown;
+            }
+            if let Some((sort, reversed)) = visit.album_sort {
+                if matches!(visit.page, Page::Artist(..)) {
+                    self.settings.discography_sort = sort;
+                    self.settings.discography_reversed = reversed;
+                } else {
+                    self.settings.album_sort = sort;
+                    self.settings.album_sort_reversed = reversed;
+                }
+            }
+            self.now_open = visit.now_open;
+            self.selected = visit.selected;
+            self.page = visit.page;
         }
     }
 
@@ -1691,12 +1837,6 @@ impl eframe::App for App {
                 .frame(queue_frame)
                 .show(ui, |ui| self.queue_preview(ui, &mut actions));
         }
-        // The visualiser's samples are only kept while it shows.
-        let scope = self.now_open && self.settings.visualiser;
-        if scope != self.scope_on {
-            self.player.output.set_scope(scope);
-            self.scope_on = scope;
-        }
         // The toolbar runs across the page, beside the sidebar; with the
         // sidebar hidden on macOS it starts after the window buttons.
         let background = if self.now_open {
@@ -1826,8 +1966,8 @@ impl App {
                 .as_ref()
                 .is_some_and(|catalog| catalog.library.premium),
             gapless: self.settings.gapless,
+            background_info: self.settings.background_info,
             lyrics: self.settings.lyrics,
-            visualiser: self.settings.visualiser,
             signed_in: self.source.is_some(),
             loading: self.loading.is_some(),
             library_error: self.library_error.as_ref(),

@@ -146,15 +146,17 @@ pub enum Section {
     #[default]
     Playback,
     Appearance,
+    Discovery,
     Account,
     Shortcuts,
     About,
 }
 
 impl Section {
-    const ALL: [Self; 5] = [
+    const ALL: [Self; 6] = [
         Self::Playback,
         Self::Appearance,
+        Self::Discovery,
         Self::Account,
         Self::Shortcuts,
         Self::About,
@@ -164,6 +166,7 @@ impl Section {
         match self {
             Self::Playback => "Playback",
             Self::Appearance => "Appearance",
+            Self::Discovery => "Discovery",
             Self::Account => "Account",
             Self::Shortcuts => "Shortcuts",
             Self::About => "About",
@@ -174,6 +177,7 @@ impl Section {
         match self {
             Self::Playback => Icon::Play,
             Self::Appearance => Icon::Contrast,
+            Self::Discovery => Icon::Search,
             Self::Account => Icon::Artist,
             Self::Shortcuts => Icon::Keyboard,
             Self::About => Icon::Info,
@@ -190,7 +194,7 @@ pub struct SettingsState<'a> {
     pub gapless: bool,
     /// Lyrics from LRCLIB in Now playing.
     pub lyrics: bool,
-    pub visualiser: bool,
+    pub background_info: bool,
     pub signed_in: bool,
     pub loading: bool,
     pub library_error: Option<&'a Failure>,
@@ -217,6 +221,9 @@ impl SettingsState<'_> {
 pub struct SettingsWindow {
     pub open: bool,
     section: Section,
+    lastfm_draft: String,
+    lastfm_configured: Option<bool>,
+    lastfm_feedback: Option<&'static str>,
     draft: Option<Draft>,
     confirm_delete: bool,
     confirm_sign_out: bool,
@@ -233,6 +240,87 @@ impl SettingsWindow {
     pub fn open(&mut self, section: Section) {
         self.section = section;
         self.open = true;
+    }
+
+    pub fn lastfm_saved(&mut self, result: Result<(), &'static str>, removed: bool) {
+        self.lastfm_feedback = Some(match result {
+            Ok(()) => {
+                self.lastfm_draft.clear();
+                self.lastfm_configured = Some(!removed);
+                if removed {
+                    "Key removed."
+                } else {
+                    "Key saved."
+                }
+            }
+            Err(error) => error,
+        });
+    }
+
+    fn discovery(&mut self, ui: &mut Ui, state: &SettingsState<'_>, actions: &mut Vec<Action>) {
+        let colors = theme::colors(ui.ctx());
+        caption(ui, "ARTIST AND ALBUM BACKGROUND");
+        card(ui, |ui| {
+            ui.add_space(6.0);
+            let detail = "Open the About tab on an artist page or About this album to look up English background text. Results are saved on this computer for up to 30 days.";
+            row(
+                ui,
+                "Background from TheAudioDB",
+                Some((detail, colors.muted)),
+                |ui| {
+                    let mut enabled = state.background_info;
+                    if theme::toggle(ui, &mut enabled, "Background from TheAudioDB").changed() {
+                        actions.push(Action::SetBackground(enabled));
+                    }
+                },
+            );
+            ui.add_space(6.0);
+        });
+        caption(ui, "LAST.FM PRO · OPTIONAL");
+        let configured = *self
+            .lastfm_configured
+            .get_or_insert_with(super::discovery::has_key);
+        card(ui, |ui| {
+            ui.add_space(14.0);
+            ui.label(RichText::new("Save your API key to show Last.fm Pro in the Similar tab. Choosing it sends the artist’s name to Last.fm.").font(regular(Size::SMALL)).color(colors.muted));
+            ui.add_space(10.0);
+            let hint = if configured {
+                "Replace saved API key"
+            } else {
+                "Last.fm API key"
+            };
+            if ui
+                .add(
+                    egui::TextEdit::singleline(&mut self.lastfm_draft)
+                        .password(true)
+                        .hint_text(hint)
+                        .char_limit(64),
+                )
+                .changed()
+            {
+                self.lastfm_feedback = None;
+            }
+            ui.add_space(8.0);
+            ui.horizontal_wrapped(|ui| {
+                if ui
+                    .add_enabled(
+                        !self.lastfm_draft.trim().is_empty(),
+                        egui::Button::new("Save key"),
+                    )
+                    .clicked()
+                {
+                    actions.push(Action::SaveLastFmKey(self.lastfm_draft.clone()));
+                }
+                if configured && ui.button("Remove key").clicked() {
+                    actions.push(Action::SaveLastFmKey(String::new()));
+                }
+            });
+            if let Some(message) = self.lastfm_feedback {
+                ui.add_space(8.0);
+                ui.label(message);
+            }
+            ui.add_space(14.0);
+        });
     }
 
     /// Opens Account with the sign-out question already asked.
@@ -335,6 +423,9 @@ impl SettingsWindow {
             self.draft = None;
         } else if closed || dismissed {
             self.open = false;
+            self.lastfm_draft.clear();
+            self.lastfm_configured = None;
+            self.lastfm_feedback = None;
             self.draft = None;
             self.confirm_delete = false;
             self.confirm_sign_out = false;
@@ -425,6 +516,7 @@ impl SettingsWindow {
                 } else {
                     match self.section {
                         Section::Playback => playback(ui, state, actions),
+                        Section::Discovery => self.discovery(ui, state, actions),
                         Section::Appearance => changed |= self.appearance(ui, preferences),
                         Section::Account => closed |= self.account(ui, state, actions),
                         Section::Shortcuts => shortcuts(ui),
@@ -929,17 +1021,6 @@ fn playback(ui: &mut Ui, state: &SettingsState<'_>, actions: &mut Vec<Action>) {
             let mut lyrics = state.lyrics;
             if theme::toggle(ui, &mut lyrics, "Lyrics from LRCLIB").changed() {
                 actions.push(Action::SetLyrics(lyrics));
-            }
-        });
-        divider(ui);
-        let detail = (
-            "Moving bars in Now playing. Off, no sound is analysed.",
-            colors.muted,
-        );
-        row(ui, "Visualiser", Some(detail), |ui| {
-            let mut visualiser = state.visualiser;
-            if theme::toggle(ui, &mut visualiser, "Visualiser").changed() {
-                actions.push(Action::SetVisualiser(visualiser));
             }
         });
     });
@@ -1949,7 +2030,7 @@ mod tests {
                     premium: true,
                     gapless: false,
                     lyrics: false,
-                    visualiser: false,
+                    background_info: false,
                     signed_in,
                     loading: false,
                     library_error: None,
@@ -2044,6 +2125,31 @@ mod tests {
             self.frame(vec![button(true)]);
             self.frame(vec![button(false)]).0
         }
+    }
+
+    #[test]
+    fn discovery_settings_space_the_key_form_and_keep_the_switch_clickable() {
+        let mut dialog = Dialog::new(Section::Discovery, true);
+        dialog.window.lastfm_configured = Some(false);
+        dialog.frame(Vec::new());
+        let (_, widgets) = dialog.frame(Vec::new());
+        let bounds = |prefix: &str| {
+            widgets
+                .iter()
+                .find(|(name, _)| name.starts_with(prefix))
+                .unwrap()
+                .1
+        };
+        let caption = bounds("LAST.FM PRO");
+        let text = bounds("Save your API key");
+        let button = bounds("Save key");
+        assert!(text.top() - caption.bottom() >= 18.0);
+        // Space for the key field and the gaps on either side of it.
+        assert!(button.top() - text.bottom() >= 38.0);
+        assert!(matches!(
+            dialog.click("Background from TheAudioDB")[..],
+            [Action::SetBackground(true)]
+        ));
     }
 
     #[test]
@@ -2271,7 +2377,7 @@ mod tests {
             premium: false,
             gapless: false,
             lyrics: false,
-            visualiser: false,
+            background_info: false,
             signed_in: true,
             loading: false,
             library_error: None,

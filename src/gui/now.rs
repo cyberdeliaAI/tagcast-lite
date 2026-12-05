@@ -1,5 +1,4 @@
-//! The Now playing view: a large cover on a tint taken from it, the song's
-//! details, and a panel with lyrics or the next songs.
+//! Track details, lyrics and the current play queue.
 
 use std::{
     sync::{Arc, mpsc::Sender},
@@ -14,7 +13,7 @@ use eframe::egui::{
 use tagcast_player::{
     CancellationToken, Failure,
     account::{Http, Track},
-    audio::{Phase, SCOPE},
+    audio::Snapshot,
     lyrics::{self, Line, Lyrics, Query},
     transport::{Quality, Route},
 };
@@ -27,13 +26,7 @@ use super::{
     theme::{self, Colors, Icon, Size, clipped, paint_icon, regular, strong},
 };
 
-/// Which tab the panel beside the song shows.
-#[derive(Clone, Copy, PartialEq, Eq, Default)]
-pub(super) enum NowTab {
-    Lyrics,
-    #[default]
-    UpNext,
-}
+const NOW_QUEUE_ROW: f32 = 50.0;
 
 pub(super) enum LyricsStatus {
     Loading,
@@ -44,10 +37,7 @@ pub(super) enum LyricsStatus {
 /// What the view remembers between frames.
 #[derive(Default)]
 pub(super) struct NowState {
-    pub tab: NowTab,
-    /// The listener picked the tab for this song, so loading lyrics doesn't switch it.
-    tab_chosen: bool,
-    /// The song the lyrics and tab belong to.
+    pub queue_scroll: super::queue_scroll::QueueScroll,
     track: Option<u64>,
     /// Whether the lookup for this song was the wider one.
     wide: bool,
@@ -55,9 +45,6 @@ pub(super) struct NowState {
     follow: bool,
     /// When the listener last scrolled the lyrics; following waits a moment after.
     scrolled: Option<Instant>,
-    bars: Vec<f32>,
-    samples: Vec<f32>,
-    frame: Option<Instant>,
 }
 
 impl NowState {
@@ -68,19 +55,13 @@ impl NowState {
         }
     }
 
-    /// Lyrics arrived for `track`. Synced lyrics open the Lyrics tab unless
-    /// the listener chose a tab.
+    /// Discard lyrics that arrive after the queue moves to a different song.
     pub fn lyrics_ready(&mut self, track: u64, result: Result<Lyrics, Failure>) {
         if self.track != Some(track) {
             return;
         }
         self.lyrics = Some(match result {
-            Ok(lyrics) => {
-                if lyrics.synced() && !self.tab_chosen {
-                    self.tab = NowTab::Lyrics;
-                }
-                LyricsStatus::Ready(Arc::new(lyrics))
-            }
+            Ok(lyrics) => LyricsStatus::Ready(Arc::new(lyrics)),
             Err(failure) => LyricsStatus::Failed(failure.to_string()),
         });
     }
@@ -140,33 +121,6 @@ pub(super) fn tint(cover: Option<Color32>, colors: Colors) -> Color32 {
     }
 }
 
-/// Signal strength in `bands` frequency bands from low to high, 0 to 1.
-fn spectrum(samples: &[f32], rate: f32, bands: usize) -> Vec<f32> {
-    let n = samples.len();
-    if n < 256 {
-        return vec![0.0; bands];
-    }
-    let (low, high) = (60.0_f32, 12_000.0_f32.min(rate * 0.45));
-    (0..bands)
-        .map(|band| {
-            let frequency = low * (high / low).powf(band as f32 / (bands - 1).max(1) as f32);
-            // The Goertzel algorithm: one frequency, no FFT needed.
-            let coefficient = 2.0 * (std::f32::consts::TAU * frequency / rate).cos();
-            let (mut s1, mut s2) = (0.0_f32, 0.0_f32);
-            for (i, &sample) in samples.iter().enumerate() {
-                let window = 0.5 - 0.5 * (std::f32::consts::TAU * i as f32 / (n - 1) as f32).cos();
-                let s0 = sample * window + coefficient * s1 - s2;
-                s2 = s1;
-                s1 = s0;
-            }
-            let power = (s1 * s1 + s2 * s2 - coefficient * s1 * s2).max(0.0);
-            let magnitude = power.sqrt() / n as f32 * 4.0;
-            let decibels = 20.0 * magnitude.max(1e-6).log10();
-            ((decibels + 60.0) / 54.0).clamp(0.0, 1.0)
-        })
-        .collect()
-}
-
 impl App {
     pub(super) fn now_tint(&self) -> Color32 {
         let colors = theme::colors(&self.ctx);
@@ -196,13 +150,9 @@ impl App {
         let track = entry.track.clone();
         let album = self.catalog.as_ref().and_then(|c| c.album_of(&track));
         let album_name = album.map_or(track.album.clone(), |a| a.name.clone());
-        let artwork = album.map_or(track.artwork, |a| a.artwork);
 
-        // A new song starts on Up next until its lyrics say otherwise.
         if self.now.track != Some(track.id) {
             self.now.track = Some(track.id);
-            self.now.tab = NowTab::UpNext;
-            self.now.tab_chosen = false;
             self.now.wide = false;
             self.now.lyrics = None;
             self.now.scrolled = None;
@@ -219,78 +169,107 @@ impl App {
             );
         }
 
-        self.now_header(ui, actions);
-        let full = ui.available_rect_before_wrap();
-        // Cover, details and panel side by side once the details keep 320 points.
-        let wide = full.width() >= 880.0;
-        let panel_width = 340.0;
-        let cover_size = if wide {
-            ((full.width() - panel_width - 72.0) * 0.48)
-                .clamp(160.0, 380.0)
-                .min(full.height() - 40.0)
-        } else {
-            (full.height() * 0.45)
-                .min(full.width() * 0.4)
-                .clamp(140.0, 300.0)
-        };
         let snapshot = self.player.output.snapshot();
-        let playing =
-            matches!(snapshot.phase, Phase::Playing | Phase::Buffering) && !snapshot.paused;
+        self.now_header(ui, actions);
+        let viewport = ui.available_rect_before_wrap();
+        egui::ScrollArea::vertical()
+            .id_salt("now-page")
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                let width = ui.available_width();
+                // Reserve enough height for the lyrics controls and the source credit.
+                let lyrics_height = (viewport.height() * 0.46).clamp(230.0, 320.0);
+                let cover_limit = (viewport.height() * 0.43).clamp(110.0, 240.0);
+                if width >= 660.0 {
+                    ui.horizontal_top(|ui| {
+                        ui.spacing_mut().item_spacing.x = 20.0;
+                        let song_width = (width - 20.0) * 0.52;
+                        ui.allocate_ui_with_layout(
+                            vec2(song_width, 0.0),
+                            Layout::top_down(Align::Min),
+                            |ui| {
+                                ui.set_width(song_width);
+                                self.now_song(
+                                    ui,
+                                    &track,
+                                    &album_name,
+                                    &snapshot,
+                                    cover_limit,
+                                    actions,
+                                );
+                            },
+                        );
+                        self.now_panel(
+                            ui,
+                            vec2(width - song_width - 20.0, lyrics_height),
+                            &snapshot,
+                            actions,
+                        );
+                    });
+                } else {
+                    self.now_song(ui, &track, &album_name, &snapshot, cover_limit, actions);
+                    ui.add_space(12.0);
+                    self.now_panel(ui, vec2(width, lyrics_height), &snapshot, actions);
+                }
+                ui.add_space(16.0);
+                let height =
+                    (viewport.height() - (ui.cursor().top() - ui.min_rect().top())).max(200.0);
+                ui.allocate_ui_with_layout(
+                    vec2(width, height),
+                    Layout::top_down(Align::Min),
+                    |ui| {
+                        ui.set_width(width);
+                        self.now_queue(ui, actions);
+                    },
+                );
+            });
+    }
 
-        // The cover, the details and, on a wide window, the panel side by side.
-        let top = if wide {
-            full.center().y - cover_size / 2.0
-        } else {
-            full.top() + 8.0
-        };
-        let cover = Rect::from_min_size(pos2(full.left(), top), Vec2::splat(cover_size));
-        let size = ArtSize::album_detail(ui.ctx().pixels_per_point()).max(ArtSize::Grid);
-        let texture = self
-            .catalog
-            .as_ref()
-            .and_then(|c| self.art.get(artwork, size, &c.library))
-            .map(|image| image.0);
-        for (spread, alpha) in [(18.0, 30), (10.0, 40), (4.0, 50)] {
-            ui.painter().rect_filled(
-                cover.translate(vec2(0.0, 8.0)).expand(spread),
-                CornerRadius::same(18),
-                Color32::from_black_alpha(alpha),
-            );
-        }
-        theme::cover(ui.painter(), cover, texture, 12, &track.album);
-
-        let details_left = cover.right() + 36.0;
-        let details_right = if wide {
-            full.right() - panel_width - 36.0
-        } else {
-            full.right()
-        };
-        let details = Rect::from_min_max(
-            pos2(details_left, cover.top()),
-            pos2(details_right.max(details_left + 120.0), cover.bottom()),
+    fn now_song(
+        &mut self,
+        ui: &mut Ui,
+        track: &Track,
+        album_name: &str,
+        snapshot: &Snapshot,
+        cover_limit: f32,
+        actions: &mut Vec<Action>,
+    ) {
+        let colors = theme::colors(ui.ctx());
+        ui.label(
+            RichText::new("NOW PLAYING")
+                .font(strong(Size::MICRO))
+                .color(colors.accent_text),
         );
-        let mut child = ui.new_child(
-            UiBuilder::new()
-                .max_rect(details)
-                .layout(Layout::top_down(Align::Min)),
-        );
-        self.now_details(&mut child, &track, &album_name, playing, &snapshot, actions);
-
-        let panel = if wide {
-            let height = cover_size.max(400.0).min(full.height());
-            let top = (cover.center().y - height / 2.0).max(full.top());
-            Rect::from_min_size(
-                pos2(full.right() - panel_width, top),
-                vec2(panel_width, height.min(full.bottom() - top)),
+        ui.add(
+            egui::Label::new(
+                RichText::new(&track.title)
+                    .font(strong(Size::TITLE))
+                    .color(colors.text),
             )
-        } else {
-            Rect::from_min_max(pos2(full.left(), cover.bottom() + 24.0), full.max)
-        };
-        if panel.height() > 120.0 {
-            let mut child = ui.new_child(UiBuilder::new().max_rect(panel));
-            self.now_panel(&mut child, panel, &snapshot, actions);
-        }
-        ui.allocate_rect(full, Sense::hover());
+            .wrap(),
+        );
+        ui.add_space(10.0);
+        ui.horizontal_top(|ui| {
+            let width = ui.available_width();
+            ui.spacing_mut().item_spacing.x = 16.0;
+            let side = (width * 0.41).clamp(78.0, cover_limit);
+            let (cover, _) = ui.allocate_exact_size(Vec2::splat(side), Sense::hover());
+            let texture = self.catalog.as_ref().and_then(|catalog| {
+                let artwork = catalog
+                    .album_of(track)
+                    .map_or(track.artwork, |album| album.artwork);
+                let size = ArtSize::album_detail(ui.ctx().pixels_per_point()).max(ArtSize::Grid);
+                self.art
+                    .get(artwork, size, &catalog.library)
+                    .map(|image| image.0)
+            });
+            theme::cover(ui.painter(), cover, texture, 8, album_name);
+            let text_width = (width - side - 16.0).max(1.0);
+            ui.allocate_ui_with_layout(vec2(text_width, 0.0), Layout::top_down(Align::Min), |ui| {
+                ui.set_width(text_width);
+                self.now_details(ui, track, album_name, snapshot, actions);
+            });
+        });
     }
 
     fn now_header(&self, ui: &mut Ui, actions: &mut Vec<Action>) {
@@ -327,14 +306,12 @@ impl App {
         ui.add_space(12.0);
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn now_details(
         &mut self,
         ui: &mut Ui,
         track: &Track,
         album_name: &str,
-        playing: bool,
-        snapshot: &tagcast_player::audio::Snapshot,
+        snapshot: &Snapshot,
         actions: &mut Vec<Action>,
     ) {
         let colors = theme::colors(ui.ctx());
@@ -346,33 +323,6 @@ impl App {
             .and_then(|c| c.artist_by_name(&track.artist, ArtistRole::Track))
             .map(|a| a.key.clone());
         let remote = catalog.is_some_and(|c| c.library.favourite_tracks.contains(&track.id));
-        let visualiser = self.settings.visualiser;
-        // Room for the visualiser and buttons below the text.
-        let block = 26.0 + 120.0 + 70.0 + if visualiser { 60.0 } else { 0.0 } + 90.0;
-        ui.add_space(((ui.available_height() - block) / 2.0).max(0.0));
-        let position = self.queue.current.map_or(0, |c| c + 1);
-        let eyebrow = format!("NOW PLAYING · TRACK {position} OF {}", self.queue.len());
-        ui.label(
-            RichText::new(eyebrow)
-                .font(strong(Size::MICRO))
-                .color(colors.accent_text),
-        );
-        ui.add_space(6.0);
-        let width = ui.available_width();
-        let title = theme::lines(
-            ui.painter(),
-            &track.title,
-            strong(Size::HERO),
-            colors.text,
-            width,
-            2,
-        );
-        let (slot, response) = ui.allocate_exact_size(title.size(), Sense::hover());
-        if title.elided {
-            response.on_hover_text(&track.title);
-        }
-        ui.painter().galley(slot.min, title, colors.text);
-        ui.add_space(6.0);
         let artist = catalog::artist_label(&track.artist);
         let link = ui.add(
             egui::Label::new(
@@ -380,7 +330,7 @@ impl App {
                     .font(strong(Size::HEADING))
                     .color(colors.accent_text),
             )
-            .truncate()
+            .wrap()
             .sense(Sense::click()),
         );
         if link.hovered() {
@@ -395,18 +345,13 @@ impl App {
         {
             actions.push(Action::Go(Page::Artist(ArtistRole::Track, key.clone())));
         }
-        let line = if year > 0 {
-            format!("{album_name} · {year}")
-        } else {
-            album_name.to_owned()
-        };
         let link = ui.add(
             egui::Label::new(
-                RichText::new(line)
+                RichText::new(album_name)
                     .font(regular(Size::LEAD))
                     .color(colors.muted),
             )
-            .truncate()
+            .wrap()
             .sense(Sense::click()),
         );
         if link.hovered() {
@@ -422,7 +367,10 @@ impl App {
             actions.push(Action::Go(Page::Album(id)));
         }
         ui.add_space(12.0);
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
+            if year > 0 {
+                theme::tag(ui, &year.to_string());
+            }
             let format = super::views::format_name(&track.mime);
             if !format.is_empty() {
                 theme::tag(ui, &format);
@@ -437,10 +385,6 @@ impl App {
                 theme::tag(ui, &stream);
             }
         });
-        if visualiser {
-            ui.add_space(16.0);
-            self.now_bars(ui, playing);
-        }
         ui.add_space(18.0);
         ui.horizontal(|ui| {
             let local = self.listening.tracks.contains(&track.id);
@@ -490,79 +434,73 @@ impl App {
         });
     }
 
-    /// About 20 bars that follow the sound. Only runs while shown.
-    fn now_bars(&mut self, ui: &mut Ui, playing: bool) {
-        const BARS: usize = 20;
-        let colors = theme::colors(ui.ctx());
-        let (rect, _) = ui.allocate_exact_size(vec2(BARS as f32 * 14.0, 44.0), Sense::hover());
-        let now = Instant::now();
-        let step = self
-            .now
-            .frame
-            .map_or(0.0, |last| now.duration_since(last).as_secs_f32().min(0.1));
-        self.now.frame = Some(now);
-        self.now.bars.resize(BARS, 0.0);
-        let levels = if playing {
-            self.player.output.scope(&mut self.now.samples);
-            let samples = &self.now.samples[self.now.samples.len().saturating_sub(SCOPE)..];
-            spectrum(samples, self.player.output.rate as f32, BARS)
-        } else {
-            vec![0.0; BARS]
-        };
-        for (bar, level) in self.now.bars.iter_mut().zip(levels) {
-            // Rise at once, fall back slowly.
-            *bar = level.max(*bar - step * 1.6);
-        }
-        for (index, level) in self.now.bars.iter().enumerate() {
-            let height = 4.0 + level * (rect.height() - 4.0);
-            let x = rect.left() + index as f32 * 14.0;
-            let bar = Rect::from_min_max(
-                pos2(x, rect.bottom() - height),
-                pos2(x + 9.0, rect.bottom()),
-            );
-            ui.painter().rect_filled(
-                bar,
-                CornerRadius::same(2),
-                colors.accent_text.gamma_multiply(0.85),
-            );
-        }
-        if playing || self.now.bars.iter().any(|bar| *bar > 0.0) {
-            ui.ctx().request_repaint_after(Duration::from_millis(33));
-        }
-    }
-
     fn now_panel(
         &mut self,
         ui: &mut Ui,
-        panel: Rect,
-        snapshot: &tagcast_player::audio::Snapshot,
+        size: Vec2,
+        snapshot: &Snapshot,
         actions: &mut Vec<Action>,
     ) {
         let colors = theme::colors(ui.ctx());
+        let fill = colors.bar.gamma_multiply(0.75);
+        let border = Stroke::new(1.0, colors.line);
+        if !self.settings.lyrics {
+            ui.allocate_ui_with_layout(vec2(size.x, 0.0), Layout::top_down(Align::Min), |ui| {
+                ui.set_width(size.x);
+                egui::Frame::new()
+                    .fill(fill)
+                    .stroke(border)
+                    .corner_radius(16)
+                    .inner_margin(14)
+                    .show(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            ui.label(
+                                RichText::new("LYRICS")
+                                    .font(strong(Size::MICRO))
+                                    .color(colors.muted),
+                            );
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                if theme::pill(ui, None, "Turn on lyrics", true).clicked() {
+                                    actions.push(Action::SetLyrics(true));
+                                }
+                            });
+                        });
+                        ui.add_space(4.0);
+                        ui.label(
+                            RichText::new(
+                                "Lyrics come from LRCLIB. The lookup sends the song’s title, artist, album and length.",
+                            )
+                            .font(regular(Size::SMALL))
+                            .color(colors.muted),
+                        );
+                    });
+            });
+            return;
+        }
+        let (panel, _) = ui.allocate_exact_size(size, Sense::hover());
         ui.painter().rect(
             panel,
             CornerRadius::same(16),
-            colors.bar.gamma_multiply(0.75),
-            Stroke::new(1.0, colors.line),
+            fill,
+            border,
             egui::StrokeKind::Inside,
         );
         let inner = panel.shrink(18.0);
-        let mut ui = ui.new_child(UiBuilder::new().max_rect(inner));
+        let mut ui = ui.new_child(
+            UiBuilder::new()
+                .max_rect(inner)
+                .layout(Layout::top_down(Align::Min)),
+        );
         let ui = &mut ui;
         let synced =
             matches!(&self.now.lyrics, Some(LyricsStatus::Ready(lyrics)) if lyrics.synced());
         ui.horizontal(|ui| {
-            let mut tab = self.now.tab;
-            if theme::segmented(
-                ui,
-                "now-tab",
-                &mut tab,
-                &[(NowTab::Lyrics, "Lyrics"), (NowTab::UpNext, "Up next")],
-            ) {
-                self.now.tab = tab;
-                self.now.tab_chosen = true;
-            }
-            if self.now.tab == NowTab::Lyrics && synced {
+            ui.label(
+                RichText::new("LYRICS")
+                    .font(strong(Size::MICRO))
+                    .color(colors.muted),
+            );
+            if synced {
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     let mut follow = self.now.follow;
                     if theme::toggle(ui, &mut follow, "Follow").changed() {
@@ -578,18 +516,10 @@ impl App {
             }
         });
         ui.add_space(14.0);
-        match self.now.tab {
-            NowTab::Lyrics => self.now_lyrics(ui, snapshot, actions),
-            NowTab::UpNext => self.now_up_next(ui, actions),
-        }
+        self.now_lyrics(ui, snapshot, actions);
     }
 
-    fn now_lyrics(
-        &mut self,
-        ui: &mut Ui,
-        snapshot: &tagcast_player::audio::Snapshot,
-        actions: &mut Vec<Action>,
-    ) {
+    fn now_lyrics(&mut self, ui: &mut Ui, snapshot: &Snapshot, actions: &mut Vec<Action>) {
         let colors = theme::colors(ui.ctx());
         let footer = 26.0;
         let body = Rect::from_min_max(
@@ -597,6 +527,7 @@ impl App {
             pos2(ui.max_rect().right(), ui.max_rect().bottom() - footer),
         );
         let mut area = ui.new_child(UiBuilder::new().max_rect(body));
+        area.shrink_clip_rect(body);
         let message = |ui: &mut Ui, icon: Option<Icon>, title: &str, body: &str| {
             ui.add_space(24.0);
             ui.vertical_centered(|ui| {
@@ -618,22 +549,6 @@ impl App {
                 );
             });
         };
-        if !self.settings.lyrics {
-            message(
-                &mut area,
-                None,
-                "Lyrics are off",
-                "Lyrics come from LRCLIB (lrclib.net), an outside service. Tagcast Lite \
-                 sends it the title, artist, album and length of the song playing.",
-            );
-            area.add_space(12.0);
-            area.vertical_centered(|ui| {
-                if theme::pill(ui, None, "Turn on lyrics", true).clicked() {
-                    actions.push(Action::SetLyrics(true));
-                }
-            });
-            return;
-        }
         match &self.now.lyrics {
             None | Some(LyricsStatus::Loading) => {
                 area.add_space(24.0);
@@ -795,103 +710,177 @@ impl App {
         ui.ctx().request_repaint_after(Duration::from_millis(250));
     }
 
-    fn now_up_next(&mut self, ui: &mut Ui, actions: &mut Vec<Action>) {
+    fn now_queue(&mut self, ui: &mut Ui, actions: &mut Vec<Action>) {
         let colors = theme::colors(ui.ctx());
-        let start = self
-            .queue
-            .current
-            .map_or(0, |c| c + 1)
-            .min(self.queue.len());
-        let upcoming = &self.queue.items[start..];
-        if upcoming.is_empty() {
+        let current = self.queue.current;
+        ui.horizontal_wrapped(|ui| {
             ui.label(
-                RichText::new("Nothing after this song.")
-                    .font(regular(Size::SMALL))
-                    .color(colors.muted),
+                RichText::new("Play queue")
+                    .font(strong(Size::HEADING))
+                    .color(colors.text),
             );
-        }
-        let catalog = self.catalog.as_ref();
-        for (offset, entry) in upcoming.iter().take(3).enumerate() {
-            let track = &entry.track;
-            let (rect, response) =
-                ui.allocate_exact_size(vec2(ui.available_width(), 52.0), Sense::click());
-            response.widget_info(|| {
-                egui::WidgetInfo::labeled(
-                    egui::Role::ListItem,
-                    true,
-                    format!("{}, {}", track.title, track.artist),
-                )
-            });
-            if response.hovered() {
-                ui.painter().rect_filled(
-                    rect,
-                    CornerRadius::same(8),
-                    colors.surface.gamma_multiply(0.6),
+            if let Some(row) = current {
+                ui.label(
+                    RichText::new(format!("Track {} of {}", row + 1, self.queue.len()))
+                        .font(regular(Size::SMALL))
+                        .color(colors.muted),
                 );
             }
-            let cover = Rect::from_min_size(
-                pos2(rect.left() + 6.0, rect.center().y - 19.0),
-                Vec2::splat(38.0),
+            if self.now.queue_scroll.browsing
+                && theme::pill(ui, None, "Jump to current", false).clicked()
+            {
+                self.now.queue_scroll.resume();
+            }
+        });
+        ui.add_space(6.0);
+        let scroll = &mut self.now.queue_scroll;
+        scroll.input(ui, self.queue.len(), NOW_QUEUE_ROW);
+        let mut area = egui::ScrollArea::vertical()
+            .id_salt("now-queue")
+            .auto_shrink([false, false]);
+        if let Some(offset) = scroll.follow(current, ui.available_height(), NOW_QUEUE_ROW) {
+            area = area.vertical_scroll_offset(offset);
+        }
+        let drawn = ui.scope(|ui| {
+            ui.spacing_mut().item_spacing.y = 0.0;
+            area.show_rows(ui, NOW_QUEUE_ROW, self.queue.len(), |ui, range| {
+                for index in range {
+                    ui.push_id(self.queue.items[index].uid, |ui| {
+                        self.now_queue_row(ui, index, actions)
+                    });
+                }
+            })
+        });
+        self.now.queue_scroll.offset = drawn.inner.state.clamped_offset().y;
+    }
+
+    fn now_queue_row(&mut self, ui: &mut Ui, index: usize, actions: &mut Vec<Action>) {
+        let colors = theme::colors(ui.ctx());
+        let catalog = self.catalog.as_ref();
+        let entry = &self.queue.items[index];
+        let track = &entry.track;
+        let active = self.queue.current == Some(index);
+        let (rect, response) =
+            ui.allocate_exact_size(vec2(ui.available_width(), NOW_QUEUE_ROW), Sense::click());
+        response.widget_info(|| {
+            egui::WidgetInfo::selected(
+                egui::Role::ListItem,
+                true,
+                active,
+                format!("{}. {} · {}", index + 1, track.title, track.artist),
+            )
+        });
+        let painter = ui.painter();
+        if active || response.hovered() {
+            painter.rect_filled(
+                rect.shrink2(vec2(0.0, 1.0)),
+                6,
+                if active {
+                    colors.surface_hi
+                } else {
+                    colors.surface
+                },
             );
-            let texture = catalog.and_then(|c| {
-                let artwork = c.album_of(track).map_or(track.artwork, |a| a.artwork);
-                self.art
-                    .get(artwork, ArtSize::Small, &c.library)
-                    .map(|image| image.0)
-            });
-            theme::cover(ui.painter(), cover, texture, 5, &track.album);
-            let x = cover.right() + 10.0;
-            let width = rect.right() - x - 52.0;
-            clipped(
-                ui.painter(),
-                pos2(x, rect.center().y - 17.0),
-                &track.title,
-                regular(Size::BODY),
-                colors.text,
-                width,
+        }
+        let marker = pos2(rect.left() + 15.0, rect.center().y);
+        if active {
+            paint_icon(
+                painter,
+                Rect::from_center_size(marker, Vec2::splat(18.0)),
+                Icon::BarsStill,
+                colors.accent_text,
             );
-            clipped(
-                ui.painter(),
-                pos2(x, rect.center().y + 2.0),
-                catalog::artist_label(&track.artist),
+        } else {
+            painter.text(
+                marker,
+                Align2::CENTER_CENTER,
+                (index + 1).to_string(),
+                regular(Size::MICRO),
+                colors.muted,
+            );
+        }
+        let cover =
+            Rect::from_center_size(pos2(rect.left() + 54.0, rect.center().y), Vec2::splat(38.0));
+        let album = catalog.and_then(|c| c.album_of(track));
+        let texture = catalog
+            .and_then(|c| {
+                self.art.get(
+                    album.map_or(track.artwork, |a| a.artwork),
+                    ArtSize::Small,
+                    &c.library,
+                )
+            })
+            .map(|t| t.0);
+        theme::cover(painter, cover, texture, 4, &track.album);
+        let x = cover.right() + 10.0;
+        let width = (rect.right() - x - 90.0).max(1.0);
+        clipped(
+            painter,
+            pos2(x, rect.center().y - 17.0),
+            &track.title,
+            strong(Size::BODY),
+            if active {
+                colors.accent_text
+            } else {
+                colors.text
+            },
+            width,
+        );
+        let artist = catalog::artist_label(&track.artist);
+        let album = album.map_or(track.album.as_str(), |a| a.name.as_str());
+        let detail = if album.is_empty() {
+            artist.to_owned()
+        } else {
+            format!("{artist} · {album}")
+        };
+        clipped(
+            painter,
+            pos2(x, rect.center().y + 2.0),
+            &detail,
+            regular(Size::SMALL),
+            colors.muted,
+            width,
+        );
+        if track.seconds > 0.0 {
+            ui.painter().text(
+                pos2(rect.right() - 38.0, rect.center().y),
+                Align2::RIGHT_CENTER,
+                format_time(track.seconds),
                 regular(Size::SMALL),
                 colors.muted,
-                width,
             );
-            if track.seconds > 0.0 {
-                ui.painter().text(
-                    pos2(rect.right() - 8.0, rect.center().y),
-                    Align2::RIGHT_CENTER,
-                    format_time(track.seconds),
-                    regular(Size::SMALL),
-                    colors.muted,
-                );
-            }
-            if response
+        }
+        theme::focus_ring_inside(ui, &response, rect, CornerRadius::same(6));
+        let enter = response.has_focus() && ui.input(|input| input.key_pressed(egui::Key::Enter));
+        if enter
+            || response
                 .on_hover_text("Double-click to play")
                 .double_clicked()
-            {
-                actions.push(Action::QueueJump(start + offset));
-            }
-        }
-        if upcoming.len() > 3 {
-            ui.add_space(6.0);
-            ui.label(
-                RichText::new(format!(
-                    "+ {} more",
-                    catalog::count(upcoming.len() - 3, "song", "songs")
-                ))
-                .font(regular(Size::SMALL))
-                .color(colors.muted),
-            );
-        }
-        ui.add_space(14.0);
-        if theme::pill(ui, Some(Icon::Queue), "Open full queue", false)
-            .on_hover_text("Close Now playing and show the Up next panel")
-            .clicked()
         {
-            actions.push(Action::OpenUpNext);
+            actions.push(Action::QueueJump(index));
         }
+        let menu_rect = Rect::from_center_size(
+            pos2(rect.right() - 16.0, rect.center().y),
+            Vec2::splat(28.0),
+        );
+        let mut controls = ui.new_child(UiBuilder::new().max_rect(menu_rect));
+        let more = theme::icon_button(
+            &mut controls,
+            Icon::More,
+            28.0,
+            colors.muted,
+            &format!("Actions for track {}: {}", index + 1, track.title),
+        );
+        egui::Popup::menu(&more).show(|ui| {
+            if ui.button("Play now").clicked() {
+                actions.push(Action::QueueJump(index));
+                ui.close();
+            }
+            if ui.button("Remove from queue").clicked() {
+                actions.push(Action::QueueRemove(index));
+                ui.close();
+            }
+        });
     }
 
     /// Asks LRCLIB again for the playing song, the wider way when `wide`.
@@ -950,27 +939,5 @@ mod tests {
                 assert_eq!(tint(None, colors), colors.bg);
             }
         }
-    }
-
-    #[test]
-    fn the_spectrum_finds_a_tone_in_its_band() {
-        let rate = 48_000.0;
-        let tone: Vec<f32> = (0..SCOPE)
-            .map(|i| (std::f32::consts::TAU * 1_000.0 * i as f32 / rate).sin() * 0.5)
-            .collect();
-        let bands = spectrum(&tone, rate, 20);
-        let loudest = bands
-            .iter()
-            .enumerate()
-            .max_by(|a, b| a.1.total_cmp(b.1))
-            .unwrap()
-            .0;
-        // 1 kHz sits about halfway up a 60 Hz to 12 kHz log scale.
-        assert!((8..=11).contains(&loudest), "{bands:?}");
-        assert!(
-            spectrum(&vec![0.0; SCOPE], rate, 20)
-                .iter()
-                .all(|b| *b == 0.0)
-        );
     }
 }
