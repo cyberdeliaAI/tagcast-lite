@@ -311,6 +311,8 @@ pub enum Icon {
     Star(bool),
     Clock,
     Grid,
+    /// A house, for the Home page.
+    Home,
     MiniPlayer,
     ExpandPlayer,
     /// A push pin, filled while it holds something in place.
@@ -710,6 +712,22 @@ pub fn paint_icon(painter: &egui::Painter, rect: Rect, icon: Icon, color: Color3
                     StrokeKind::Middle,
                 );
             }
+        }
+        Icon::Home => {
+            painter.add(Shape::closed_line(
+                vec![
+                    p(-6.4, 7.0),
+                    p(-6.4, -1.2),
+                    p(0.0, -7.2),
+                    p(6.4, -1.2),
+                    p(6.4, 7.0),
+                ],
+                stroke,
+            ));
+            painter.add(Shape::line(
+                vec![p(-2.2, 7.0), p(-2.2, 2.4), p(2.2, 2.4), p(2.2, 7.0)],
+                stroke,
+            ));
         }
         Icon::Folder => {
             painter.add(Shape::closed_line(

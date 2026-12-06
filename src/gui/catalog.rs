@@ -1071,6 +1071,44 @@ impl Catalog {
             .clone()
     }
 
+    /// The albums of recently played songs, most recent first, each once.
+    /// Songs no longer in the library are skipped.
+    pub fn recent_albums(&self, recent: &[u64], limit: usize) -> Vec<usize> {
+        let mut albums = Vec::new();
+        for &id in recent {
+            if albums.len() == limit {
+                break;
+            }
+            let slot = self
+                .track_index(id)
+                .and_then(|index| self.album_slot(self.track(index)));
+            if let Some(slot) = slot
+                && !albums.contains(&slot)
+            {
+                albums.push(slot);
+            }
+        }
+        albums
+    }
+
+    /// The newest uploads first. Albums without an upload date are left out.
+    pub fn recently_added(&mut self, limit: usize) -> Vec<usize> {
+        let order = self.album_order(AlbumSort::Added, false);
+        order
+            .iter()
+            .copied()
+            .take_while(|&index| self.albums[index].added > 0)
+            .take(limit)
+            .collect()
+    }
+
+    /// Up to `count` different albums in random order.
+    pub fn random_albums(&self, count: usize) -> Vec<usize> {
+        let mut picks = fastrand::choose_multiple(0..self.albums.len(), count);
+        fastrand::shuffle(&mut picks);
+        picks
+    }
+
     /// Cache only the open discography. Library replacement also replaces the indices.
     pub fn discography_order(
         &mut self,
@@ -1871,6 +1909,43 @@ mod tests {
         let mut cached = serde_json::to_value(old_track).unwrap();
         cached.as_object_mut().unwrap().remove("added");
         assert_eq!(serde_json::from_value::<Track>(cached).unwrap().added, 0);
+    }
+
+    #[test]
+    fn home_shelves_list_played_and_added_albums_once_and_pick_distinct_albums() {
+        let mut catalog = sample();
+        let (cure, bjork) = (catalog.album_index[&10], catalog.album_index[&20]);
+        // Most recent first, each album once, unknown songs skipped.
+        assert_eq!(catalog.recent_albums(&[3, 999, 1, 4, 2], 10), [bjork, cure]);
+        assert_eq!(catalog.recent_albums(&[2, 3], 1), [cure]);
+        assert!(catalog.recent_albums(&[], 10).is_empty());
+
+        // Disintegration has the newest upload (2022), Debut 2019.
+        assert_eq!(catalog.recently_added(10), [cure, bjork]);
+        assert_eq!(catalog.recently_added(1), [cure]);
+
+        let mut undated = json!({"library": {
+            "artists": {}, "albums": {"10": {"name": "No date"}},
+            "tracks": {"1": {"title": "Song", "album_id": 10, "file": "/128/a/1"}}
+        }});
+        assert!(
+            Catalog::new(Library::parse(&undated).unwrap())
+                .recently_added(10)
+                .is_empty()
+        );
+        undated["library"]["tracks"]["1"]["uploaded_on"] = json!("2024-05-06");
+        assert_eq!(
+            Catalog::new(Library::parse(&undated).unwrap()).recently_added(10),
+            [0]
+        );
+
+        for _ in 0..20 {
+            let mut picks = catalog.random_albums(10);
+            picks.sort_unstable();
+            assert_eq!(picks, [0, 1]);
+        }
+        assert_eq!(catalog.random_albums(1).len(), 1);
+        assert!(catalog.random_albums(0).is_empty());
     }
 
     #[test]

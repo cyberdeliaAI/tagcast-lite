@@ -2451,6 +2451,83 @@ fn album_more(
     }
 }
 
+/// How many albums each Home shelf keeps ready; a row shows as many as fit.
+const SHELF_ALBUMS: usize = 12;
+
+/// Space between the shelves on Home.
+const SHELF_GAP: f32 = 30.0;
+
+/// One row of album tiles on Home.
+struct Shelf<'a> {
+    title: &'a str,
+    /// The text button at the right of the heading, with its tooltip.
+    button: Option<(&'a str, &'a str)>,
+    /// Shown instead of tiles when there are no albums.
+    empty: &'a str,
+    albums: &'a [usize],
+    /// A detail line under each tile, as for this album sort.
+    detail: Option<AlbumSort>,
+}
+
+/// A heading and one row of album tiles, as many as fit the width. Returns
+/// whether the heading's button was clicked.
+fn album_shelf(
+    ui: &mut Ui,
+    shelf: Shelf<'_>,
+    catalog: &Catalog,
+    art: &mut Artwork,
+    size: CoverSize,
+    context: TileContext<'_>,
+    tiles: &mut Vec<TileEvent>,
+) -> bool {
+    let colors = theme::colors(ui.ctx());
+    let mut clicked = false;
+    // The same album can be on two shelves; each needs its own tile ids.
+    ui.push_id(shelf.title, |ui| {
+        ui.horizontal(|ui| {
+            ui.label(
+                RichText::new(shelf.title)
+                    .font(strong(Size::LEAD))
+                    .color(colors.text),
+            );
+            if let Some((label, tip)) = shelf.button {
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    let button = ui.add(
+                        egui::Button::new(
+                            RichText::new(label)
+                                .font(strong(Size::SMALL))
+                                .color(colors.accent_text),
+                        )
+                        .frame(false),
+                    );
+                    clicked = button.on_hover_text(tip).clicked();
+                });
+            }
+        });
+        ui.add_space(8.0);
+        if shelf.albums.is_empty() {
+            ui.label(RichText::new(shelf.empty).color(colors.muted));
+            return;
+        }
+        let width = ui.available_width() - 4.0;
+        let min = size.min_width();
+        let text = tile_text_height(ui, 2, shelf.detail.is_some());
+        let metrics = grid::Metrics::fill(width, min, min * 1.7, 20.0, text);
+        let shown = metrics.columns.min(shelf.albums.len());
+        let (area, _) = ui.allocate_exact_size(vec2(width, metrics.row_height), Sense::hover());
+        for (slot, &album) in shelf.albums[..shown].iter().enumerate() {
+            let x = area.left() + slot as f32 * (metrics.tile + metrics.gap);
+            let rect =
+                Rect::from_min_size(pos2(x, area.top()), vec2(metrics.tile, metrics.row_height));
+            let detail = shelf
+                .detail
+                .and_then(|sort| catalog.albums[album].sort_detail(sort));
+            album_tile(ui, rect, catalog, art, album, context, 2, detail, tiles);
+        }
+    });
+    clicked
+}
+
 /// Play, Shuffle and a menu with the queue commands. `rtl` is for right-to-left layouts.
 fn play_buttons(ui: &mut Ui, tracks: &[usize], actions: &mut Vec<Action>, rtl: bool) {
     let colors = theme::colors(ui.ctx());
@@ -2766,6 +2843,18 @@ impl App {
                 ui.add_space(GROUP_GAP);
             }
             section_label(ui, title);
+            if title == "LISTEN"
+                && nav_item(
+                    ui,
+                    Some(Icon::Home),
+                    "Home",
+                    None,
+                    *page == Page::Home && !self.now_open,
+                )
+                .clicked()
+            {
+                actions.push(Action::Show(Page::Home));
+            }
             if title == "LISTEN" {
                 let icon = if self.now().1 {
                     Icon::Bars
@@ -3097,6 +3186,7 @@ impl App {
                 self.discovery
                     .background(ui, &subject, self.settings.background_info, actions)
             }
+            Page::Home => self.home_page(ui, actions),
             Page::Songs => self.songs_page(ui, actions),
             Page::Albums => self.albums_page(ui, None, actions),
             Page::Artists(role) => {
@@ -3118,6 +3208,7 @@ impl App {
     fn origin_label(&self, page: &Page) -> String {
         let catalog = self.catalog.as_ref().unwrap();
         match page {
+            Page::Home => "Home".into(),
             Page::Songs => "Songs".into(),
             Page::Albums => "Albums".into(),
             Page::Artists(_) => "Artists".into(),
@@ -3850,6 +3941,117 @@ impl App {
             };
         }
         row_actions(catalog, &order, events, &mut self.selected, None, actions);
+    }
+
+    /// The start page: recently played and recently added albums, and a few
+    /// at random.
+    fn home_page(&mut self, ui: &mut Ui, actions: &mut Vec<Action>) {
+        let context = TileContext {
+            playing_album: self.playing_album(),
+            favourites: &self.listening.albums,
+        };
+        let size = self.settings.cover_size;
+        let catalog = self.catalog.as_mut().unwrap();
+        let recent = catalog.recent_albums(&self.listening.recent, SHELF_ALBUMS);
+        let added = catalog.recently_added(SHELF_ALBUMS);
+        let albums = catalog.albums.len();
+        let picks = self
+            .home_picks
+            .get_or_insert_with(|| catalog.random_albums(SHELF_ALBUMS));
+        picks.retain(|&album| album < albums);
+        let picks = picks.clone();
+        let catalog = &*catalog;
+        page_header(
+            ui,
+            "Home",
+            &format!(
+                "{} · {}",
+                count(albums, "album", "albums"),
+                count(catalog.library.tracks.len(), "song", "songs")
+            ),
+            |_| {},
+        );
+        let added_empty = if !catalog.library.has_album_metadata() {
+            if self.loading.is_some() {
+                "Loading upload dates…"
+            } else {
+                "Upload dates need a library update. Reload the library to see them."
+            }
+        } else {
+            "No upload dates in your albums"
+        };
+        let mut tiles = Vec::new();
+        let (mut all_recent, mut all_added, mut reshuffle) = (false, false, false);
+        egui::ScrollArea::vertical()
+            .id_salt("home")
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                // Keeps Show all and Shuffle again clear of the floating scroll bar.
+                ui.set_max_width(ui.available_width() - 12.0);
+                ui.add_space(6.0);
+                all_recent = album_shelf(
+                    ui,
+                    Shelf {
+                        title: "Recently played",
+                        button: (!recent.is_empty())
+                            .then_some(("Show all", "All recently played songs")),
+                        empty: "Albums you play show up here.",
+                        albums: &recent,
+                        detail: None,
+                    },
+                    catalog,
+                    &mut self.art,
+                    size,
+                    context,
+                    &mut tiles,
+                );
+                ui.add_space(SHELF_GAP);
+                all_added = album_shelf(
+                    ui,
+                    Shelf {
+                        title: "Recently added",
+                        button: (!added.is_empty())
+                            .then_some(("Show all", "All albums, newest uploads first")),
+                        empty: added_empty,
+                        albums: &added,
+                        detail: Some(AlbumSort::Added),
+                    },
+                    catalog,
+                    &mut self.art,
+                    size,
+                    context,
+                    &mut tiles,
+                );
+                ui.add_space(SHELF_GAP);
+                reshuffle = album_shelf(
+                    ui,
+                    Shelf {
+                        title: "Random picks",
+                        button: (albums > 1).then_some(("Shuffle again", "Pick other albums")),
+                        empty: "No albums in your library",
+                        albums: &picks,
+                        detail: None,
+                    },
+                    catalog,
+                    &mut self.art,
+                    size,
+                    context,
+                    &mut tiles,
+                );
+                ui.add_space(24.0);
+            });
+        tile_actions(catalog, tiles, actions);
+        if all_recent {
+            actions.push(Action::Go(Page::Collection(Collection::Recent)));
+        }
+        if all_added {
+            self.settings.album_sort = AlbumSort::Added;
+            self.settings.album_sort_reversed = false;
+            actions.push(Action::Go(Page::Albums));
+        }
+        if reshuffle {
+            self.home_picks = None;
+        }
     }
 
     fn albums_page(&mut self, ui: &mut Ui, group: Option<&BrowseGroup>, actions: &mut Vec<Action>) {

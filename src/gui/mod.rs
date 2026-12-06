@@ -436,6 +436,8 @@ impl Settings {
 
 #[derive(Clone, PartialEq, Debug)]
 pub enum Page {
+    /// The start page: recently played, recently added and random albums.
+    Home,
     Songs,
     Albums,
     Artists(ArtistRole),
@@ -669,6 +671,8 @@ pub struct App {
     discovery: discovery::Panel,
     song_filter: views::SongFilter,
     collection_rows: Option<(Collection, Arc<Vec<usize>>)>,
+    /// The random albums on Home, kept until Shuffle again or a new library.
+    home_picks: Option<Vec<usize>>,
     ending_handled: bool,
     ordered_album: bool,
     settings: Settings,
@@ -769,10 +773,11 @@ impl App {
             discovery: Default::default(),
             song_filter: Default::default(),
             collection_rows: None,
+            home_picks: None,
             ending_handled: false,
             ordered_album: false,
             settings,
-            page: Page::Albums,
+            page: Page::Home,
             history: Vec::new(),
             forward: Vec::new(),
             query: String::new(),
@@ -953,7 +958,8 @@ impl App {
         self.query.clear();
         self.history.clear();
         self.forward.clear();
-        self.page = Page::Albums;
+        self.page = Page::Home;
+        self.home_picks = None;
         self.art.clear();
         if let Err(error) = logout(self.client_id.clone()) {
             self.notify(error.to_string());
@@ -1039,6 +1045,7 @@ impl App {
         }
         self.search = None;
         self.collection_rows = None;
+        self.home_picks = None;
         self.browse.rows = None;
         self.browse.album_rows = None;
         for browser in &mut self.artist_browsers {
@@ -1105,12 +1112,13 @@ impl App {
             _ => true,
         };
         if !valid {
-            self.page = Page::Albums;
+            self.page = Page::Home;
         }
         self.history.clear();
         self.forward.clear();
         self.search = None;
         self.collection_rows = None;
+        self.home_picks = None;
         self.browse.rows = None;
         self.browse.album_rows = None;
         for browser in &mut self.artist_browsers {
