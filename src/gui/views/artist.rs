@@ -143,7 +143,7 @@ pub(in crate::gui) fn suggestions(
                                     let texture = art
                                         .get(album.artwork, ArtSize::Small, &catalog.library)
                                         .map(|t| t.0);
-                                    theme::cover(ui.painter(), cover, texture, 5, &album.name);
+                                    theme::cover(ui.painter(), cover, texture, 5);
                                     theme::focus_ring(ui, &open, cover, CornerRadius::same(5));
                                 }
                                 if open.on_hover_cursor(CursorIcon::PointingHand).clicked() {

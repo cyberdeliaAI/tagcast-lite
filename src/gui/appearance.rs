@@ -18,7 +18,7 @@ use super::{
 };
 
 const MAX_CUSTOM: usize = 20;
-const REPOSITORY: &str = "https://github.com/cyberdeliaAI/tagcast-lite";
+pub(super) const REPOSITORY: &str = "https://github.com/cyberdeliaAI/tagcast-lite";
 /// The dialog keeps its width and top edge; its height follows the section's
 /// content between these limits.
 const WIDTH: f32 = 680.0;
@@ -61,12 +61,47 @@ enum Mode {
     System,
 }
 
+/// Whether Lite reduces motion. System follows the computer where Lite can
+/// ask it (macOS); elsewhere System leaves motion on.
+#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Serialize)]
+pub enum ReduceMotion {
+    #[default]
+    System,
+    On,
+    Off,
+}
+
+impl ReduceMotion {
+    /// Whether motion is reduced, given whether the computer asks for that.
+    pub fn resolve(self, system: bool) -> bool {
+        match self {
+            Self::System => system,
+            Self::On => true,
+            Self::Off => false,
+        }
+    }
+}
+
+/// Whether the computer asks apps to reduce motion: Reduce motion in the
+/// Accessibility settings on macOS. Other systems are not asked.
+pub fn system_reduces_motion() -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        objc2_app_kit::NSWorkspace::sharedWorkspace().accessibilityDisplayShouldReduceMotion()
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        false
+    }
+}
+
 #[derive(Default, Deserialize, Serialize)]
 #[serde(default)]
 pub struct Preferences {
     mode: Mode,
     selected: String,
     custom: Vec<Palette>,
+    reduce_motion: ReduceMotion,
 }
 
 impl Preferences {
@@ -92,7 +127,18 @@ impl Preferences {
             Mode::Light => egui::ThemePreference::Light,
             Mode::System => egui::ThemePreference::System,
         });
+        self.apply_motion(ctx);
         ctx.request_repaint();
+    }
+
+    /// Reduces motion or restores it as chosen, reading the computer's
+    /// setting again for System. Cheap enough to call while the app runs.
+    pub fn apply_motion(&self, ctx: &egui::Context) {
+        let reduce = self.reduce_motion.resolve(system_reduces_motion());
+        if reduce != theme::reduced_motion(ctx) {
+            theme::set_reduced_motion(ctx, reduce);
+            ctx.request_repaint();
+        }
     }
 
     fn can_save(&self, draft: &Draft) -> bool {
@@ -196,6 +242,7 @@ pub struct SettingsState<'a> {
     pub lyrics: bool,
     pub background_info: bool,
     pub signed_in: bool,
+    pub playlist_edits: bool,
     pub loading: bool,
     pub library_error: Option<&'a Failure>,
     /// Songs, albums and playlists, once the library has loaded.
@@ -557,6 +604,39 @@ impl SettingsWindow {
                 );
             });
         });
+        caption(ui, "MOTION");
+        card(ui, |ui| {
+            let system = if cfg!(target_os = "macos") {
+                if system_reduces_motion() {
+                    "System follows Reduce motion in your Mac’s Accessibility settings, now on."
+                } else {
+                    "System follows Reduce motion in your Mac’s Accessibility settings, now off."
+                }
+            } else {
+                "System leaves motion on."
+            };
+            let detail = format!(
+                "Covers appear at once, lyrics jump to the current line and the playing \
+                 song shows a still speaker. {system}"
+            );
+            row(ui, "Reduce motion", Some((&detail, colors.muted)), |ui| {
+                changed |= theme::segmented_named(
+                    ui,
+                    "reduce-motion",
+                    &mut preferences.reduce_motion,
+                    &[
+                        (ReduceMotion::System, "System"),
+                        (ReduceMotion::On, "On"),
+                        (ReduceMotion::Off, "Off"),
+                    ],
+                    &[
+                        "Reduce motion when the system does",
+                        "Always reduce motion",
+                        "Never reduce motion",
+                    ],
+                );
+            });
+        });
         let dark = ui.ctx().theme() == egui::Theme::Dark;
         let current = preferences.current().name.clone();
         caption(ui, "THEMES");
@@ -749,16 +829,29 @@ impl SettingsWindow {
                 (true, true) => "iBroadcast Premium",
                 (true, false) => "iBroadcast Free",
             };
-            let detail = (
-                "Signed in. Tagcast Lite only reads your library.",
-                colors.muted,
-            );
+            let detail = if state.playlist_edits {
+                "Signed in. Playlist editing is enabled for this session."
+            } else {
+                "Signed in with read access."
+            };
+            let detail = (detail, colors.muted);
             row(ui, plan, Some(detail), |ui| {
                 if theme::button(ui, "Sign out…", Tone::Plain).clicked() {
                     self.confirm_sign_out = true;
                 }
             });
         });
+
+        if state.playlist_edits && !self.confirm_sign_out {
+            caption(ui, "PLAYLISTS");
+            card(ui, |ui| {
+                row(ui, "Playlist editing", None, |ui| {
+                    if theme::button(ui, "Turn off", Tone::Plain).clicked() {
+                        actions.push(Action::PlaylistEdit(super::playlist_edit::Intent::Disable));
+                    }
+                });
+            });
+        }
 
         caption(ui, "LIBRARY");
         card(ui, |ui| {
@@ -1100,7 +1193,8 @@ fn shortcuts(ui: &mut Ui) {
                         "Alt S"
                     })],
                 ),
-                ("Back", vec!["Esc".to_owned()]),
+                ("Back", vec![with("["), "Esc".to_owned()]),
+                ("Forward", vec![with("]")]),
                 ("Reload library", vec![with("R")]),
                 ("Settings", vec![with(",")]),
             ],
@@ -1911,15 +2005,15 @@ fn preview(ui: &mut Ui, colors: Colors) {
     );
     let tiles = if right - left >= 260.0 { 2 } else { 1 };
     let width = (right - left - 10.0 * (tiles - 1) as f32) / tiles as f32;
-    let albums = [("Album title", "one"), ("Another album", "Evening Glass")];
-    for (index, (title, seed)) in albums.into_iter().take(tiles).enumerate() {
+    let albums = ["Album title", "Another album"];
+    for (index, title) in albums.into_iter().take(tiles).enumerate() {
         let tile = Rect::from_min_size(
             pos2(left + index as f32 * (width + 10.0), rect.top() + 41.0),
             vec2(width, 48.0),
         );
         painter.rect_filled(tile, CornerRadius::same(6), colors.surface);
         let cover = Rect::from_min_size(tile.min + vec2(6.0, 6.0), Vec2::splat(36.0));
-        theme::cover(&painter, cover, None, 4, seed);
+        theme::cover_placeholder(&painter, cover, 4, colors);
         let x = cover.right() + 8.0;
         let text = |y: f32, text: &str, font, color| {
             painter.text(
@@ -1937,7 +2031,7 @@ fn preview(ui: &mut Ui, colors: Colors) {
 
     let middle = bar.center().y;
     let cover = Rect::from_center_size(pos2(bar.left() + 21.0, middle), Vec2::splat(22.0));
-    theme::cover(&painter, cover, None, 3, "one");
+    theme::cover_placeholder(&painter, cover, 3, colors);
     painter.text(
         pos2(cover.right() + 8.0, middle - 5.5),
         Align2::LEFT_CENTER,
@@ -2032,6 +2126,7 @@ mod tests {
                     lyrics: false,
                     background_info: false,
                     signed_in,
+                    playlist_edits: false,
                     loading: false,
                     library_error: None,
                     library: signed_in.then_some([1200, 90, 4]),
@@ -2379,6 +2474,7 @@ mod tests {
             lyrics: false,
             background_info: false,
             signed_in: true,
+            playlist_edits: false,
             loading: false,
             library_error: None,
             library: None,
@@ -2451,5 +2547,53 @@ mod tests {
         assert_eq!(theme::colors(&ctx).bg, prefs.current().colors(false).bg);
         let dark = ctx.style_of(egui::Theme::Dark);
         assert_eq!(dark.visuals.panel_fill, prefs.current().colors(true).bg);
+    }
+
+    #[test]
+    fn reduce_motion_follows_the_system_unless_chosen() {
+        for system in [false, true] {
+            assert_eq!(ReduceMotion::System.resolve(system), system);
+            assert!(ReduceMotion::On.resolve(system));
+            assert!(!ReduceMotion::Off.resolve(system));
+        }
+        // Preferences saved before the choice existed follow the system.
+        let prefs: Preferences = serde_json::from_str(r#"{"mode":"Light"}"#).unwrap();
+        assert_eq!(prefs.reduce_motion, ReduceMotion::System);
+        let saved = serde_json::to_string(&Preferences {
+            reduce_motion: ReduceMotion::On,
+            ..Preferences::default()
+        })
+        .unwrap();
+        let prefs: Preferences = serde_json::from_str(&saved).unwrap();
+        assert_eq!(prefs.reduce_motion, ReduceMotion::On);
+    }
+
+    #[test]
+    fn reduced_motion_stops_egui_animations_in_both_modes_and_restores_them() {
+        let ctx = egui::Context::default();
+        let mut prefs = Preferences {
+            reduce_motion: ReduceMotion::On,
+            ..Preferences::default()
+        };
+        prefs.apply(&ctx);
+        assert!(theme::reduced_motion(&ctx));
+        for mode in [egui::Theme::Light, egui::Theme::Dark] {
+            let style = ctx.style_of(mode);
+            assert_eq!(style.animation_time, 0.0);
+            assert_eq!(style.scroll_animation, egui::style::ScrollAnimation::none());
+        }
+        // Changing the theme keeps motion reduced.
+        prefs.selected = "Nord".into();
+        prefs.apply(&ctx);
+        assert_eq!(ctx.style_of(egui::Theme::Dark).animation_time, 0.0);
+        prefs.reduce_motion = ReduceMotion::Off;
+        prefs.apply_motion(&ctx);
+        assert!(!theme::reduced_motion(&ctx));
+        let default = egui::Style::default();
+        for mode in [egui::Theme::Light, egui::Theme::Dark] {
+            let style = ctx.style_of(mode);
+            assert_eq!(style.animation_time, default.animation_time);
+            assert_eq!(style.scroll_animation, default.scroll_animation);
+        }
     }
 }

@@ -166,7 +166,7 @@ impl super::App {
                 .map(|image| image.0)
         });
         let album = entry.as_ref().map_or("", |e| e.track.album.as_str());
-        theme::cover(ui.painter(), cover, texture, 8, album);
+        theme::cover(ui.painter(), cover, texture, 8);
 
         // The window corner holds the pin and the way back to the library.
         let corner = |offset: f32| {

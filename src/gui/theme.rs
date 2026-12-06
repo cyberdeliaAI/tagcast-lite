@@ -9,6 +9,7 @@ use serde::{Deserialize, Serialize};
 
 pub const COVER_INK: Color32 = Color32::from_rgb(255, 247, 222);
 const COLORS_ID: &str = "tagcast-palette";
+const MOTION_ID: &str = "tagcast-reduce-motion";
 
 #[derive(Clone, Copy, Deserialize, Serialize)]
 pub struct Swatches {
@@ -195,6 +196,29 @@ pub fn install(ctx: &egui::Context) {
     });
 }
 
+/// Whether motion is reduced: covers appear at once, scrolling jumps, fades
+/// and switches end immediately and the playing indicator stands still.
+pub fn reduced_motion(ctx: &egui::Context) -> bool {
+    ctx.data(|data| data.get_temp::<bool>(egui::Id::unique(MOTION_ID)))
+        .unwrap_or(false)
+}
+
+/// Reduces motion, or restores it, in Lite's own drawings and in egui's
+/// fades, switches, collapsing sections and scrolling to a target.
+pub fn set_reduced_motion(ctx: &egui::Context, reduce: bool) {
+    ctx.data_mut(|data| data.insert_temp(egui::Id::unique(MOTION_ID), reduce));
+    let (time, scroll) = if reduce {
+        (0.0, egui::style::ScrollAnimation::none())
+    } else {
+        let default = egui::Style::default();
+        (default.animation_time, default.scroll_animation)
+    };
+    ctx.all_styles_mut(|style| {
+        style.animation_time = time;
+        style.scroll_animation = scroll;
+    });
+}
+
 pub fn apply(ctx: &egui::Context, light: Colors, dark: Colors) {
     ctx.data_mut(|data| data.insert_temp(egui::Id::unique(COLORS_ID), [light, dark]));
     for (mode, colors) in [(egui::Theme::Light, light), (egui::Theme::Dark, dark)] {
@@ -348,6 +372,13 @@ pub fn paint_icon(painter: &egui::Painter, rect: Rect, icon: Icon, color: Color3
     let p = |x: f32, y: f32| pos2(c.x + x * s, c.y + y * s);
     let stroke = Stroke::new(1.7 * s.max(0.75), color);
     let fill = |points: Vec<Pos2>| Shape::convex_polygon(points, color, Stroke::NONE);
+    // With reduced motion the playing indicator stands still as a speaker, so
+    // it stays distinct from the still bars of a paused song.
+    let icon = if icon == Icon::Bars && reduced_motion(painter.ctx()) {
+        Icon::Volume(2)
+    } else {
+        icon
+    };
     match icon {
         Icon::MiniPlayer | Icon::ExpandPlayer => {
             painter.rect_stroke(
@@ -1309,29 +1340,48 @@ pub fn tint(text: &str) -> Color32 {
 }
 
 /// Cover art, or a placeholder while it loads or when the album has none.
-pub fn cover(
-    painter: &egui::Painter,
-    rect: Rect,
-    texture: Option<egui::TextureId>,
-    radius: u8,
-    seed: &str,
-) {
+pub fn cover(painter: &egui::Painter, rect: Rect, texture: Option<egui::TextureId>, radius: u8) {
     let corner = CornerRadius::same(radius);
+    let placeholder = || cover_placeholder(painter, rect, radius, colors(painter.ctx()));
     match texture {
         Some(texture) => {
+            // A cover fades in over its placeholder the first time it shows,
+            // or appears at once with reduced motion. The first showing is
+            // noted either way, so allowing motion later fades no old covers.
+            let ctx = painter.ctx();
+            let now = ctx.input(|input| input.time);
+            let first = ctx.data_mut(|data| {
+                *data
+                    .get_temp_mut_or_insert_with(egui::Id::unique(("cover-shown", texture)), || now)
+            });
+            let shown = if reduced_motion(ctx) {
+                1.0
+            } else {
+                ((now - first) / COVER_FADE).clamp(0.0, 1.0) as f32
+            };
+            if shown < 1.0 {
+                placeholder();
+                ctx.request_repaint();
+            }
             painter.add(
-                egui::epaint::RectShape::filled(rect, corner, Color32::WHITE)
+                egui::epaint::RectShape::filled(rect, corner, Color32::WHITE.gamma_multiply(shown))
                     .with_texture(texture, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0))),
             );
         }
-        None => {
-            let base = tint(seed);
-            painter.rect_filled(rect, corner, base.gamma_multiply(0.35));
-            let inner = Rect::from_center_size(rect.center(), Vec2::splat(rect.width() * 0.34));
-            paint_icon(painter, inner, Icon::Note, base.gamma_multiply(0.9));
-        }
+        None => placeholder(),
     }
 }
+
+/// What stands in for a cover: one quiet colour for every album, so a page
+/// of loading covers does not flash in many colours while it scrolls.
+pub fn cover_placeholder(painter: &egui::Painter, rect: Rect, radius: u8, colors: Colors) {
+    painter.rect_filled(rect, CornerRadius::same(radius), colors.surface_hi);
+    let inner = Rect::from_center_size(rect.center(), Vec2::splat(rect.width() * 0.34));
+    paint_icon(painter, inner, Icon::Note, colors.faint);
+}
+
+/// Seconds a newly loaded cover takes to fade in.
+const COVER_FADE: f64 = 0.18;
 
 #[cfg(test)]
 mod tests {
@@ -1374,5 +1424,31 @@ mod tests {
         assert_eq!(state("Title"), Some(Some(false)));
         assert!(state("Indie Pop/Folk").is_some());
         assert!(state("Close Up next").is_some());
+    }
+
+    /// The opacity of a cover drawn on its first frame.
+    fn first_cover_alpha(reduce: bool) -> u8 {
+        let ctx = egui::Context::default();
+        set_reduced_motion(&ctx, reduce);
+        let texture = egui::TextureId::User(7);
+        let rect = Rect::from_min_size(Pos2::ZERO, Vec2::splat(40.0));
+        let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+            cover(ui.painter(), rect, Some(texture), 4);
+        });
+        output.textures_delta.clear();
+        output
+            .shapes
+            .iter()
+            .find_map(|clipped| match &clipped.shape {
+                Shape::Rect(shape) if shape.fill_texture_id() == texture => Some(shape.fill.a()),
+                _ => None,
+            })
+            .expect("the cover is drawn")
+    }
+
+    #[test]
+    fn covers_fade_in_unless_motion_is_reduced() {
+        assert_eq!(first_cover_alpha(false), 0);
+        assert_eq!(first_cover_alpha(true), 255);
     }
 }

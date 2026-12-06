@@ -326,6 +326,7 @@ mod tests {
                     mime: String::new(),
                     artwork: 0,
                     year: 0,
+                    added: 0,
                     album_artist: String::new(),
                     search: String::new(),
                 })

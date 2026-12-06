@@ -14,7 +14,7 @@
 </p>
 
 Tagcast Lite brings your [iBroadcast](https://www.ibroadcast.com/) music library,
-queue and playback controls together in one native, read-only player. Downloads
+queue and playback controls together in one native player with read-only access by default. Downloads
 include the player and audio decoders. First-time sign-in opens in your browser.
 
 ## Download and install
@@ -153,7 +153,8 @@ locally saved favourites, queue and listening history.
   and Go to artist; right-click gives the same menu. Edition notes such as
   "(2010 Remaster)" are dimmed. Click a column header in Songs to sort, drag the
   edge between two columns to resize them, and right-click the header to show
-  or hide Artist, Album and Year.
+  or hide Artist, Album, Year and Date Added. **Date Added** uses iBroadcast’s song
+  upload date, starts with the newest uploads and keeps unknown dates at the bottom.
 - **Play and Shuffle** on an album, artist or playlist page replace the queue.
   The ⋯ button next to them adds everything to the queue instead.
 - **Now-playing bar:** shuffle, previous, play/pause, next and repeat (off,
@@ -178,6 +179,11 @@ locally saved favourites, queue and listening history.
   song on a wide window and beneath it on a narrow one. The full play queue
   follows, with the current song highlighted. Double-click a row to play it.
   Esc, the player bar cover or **Back to library** closes the view.
+- **Add to playlist:** in **Now playing**, open **More → Add to playlist…** to add the displayed
+  song to an existing iBroadcast playlist. The first use in a session asks you to
+  approve library write access with your existing account. Lite uses that access
+  only for adding songs. Turn it off under **Settings → Account** or quit Lite
+  to discard the editing session.
 - **Quality:** 128 kbps is the default. With Premium, the format pill and
   **Settings → Playback** offer 96, 192, 256 and 320 kbps and Original. A change restarts the current
   track at the same position.
@@ -254,9 +260,12 @@ writable installation folder. Source checkouts can use Git to update.
 | ⌥⌘S | Show or hide the sidebar |
 | ⌘, | Open Settings from the library |
 | Esc | Close menus and Up next, clear the search or go back |
+| ⌘[ / ⌘] | Back or forward through the pages you visited |
 | ⌘R | Reload the library |
 
-On Windows and Linux, use Ctrl instead of ⌘.
+On Windows and Linux, use Ctrl instead of ⌘. On macOS, the Dock icon's menu
+shows the song playing and can play, pause or skip, also while the window is
+minimized.
 
 ### Command line
 
@@ -295,8 +304,10 @@ playing. It sends the title, artist, album and length; no account details,
 credentials or audio. Lyrics found, and songs without lyrics, are kept in the
 `lyrics` folder of the app's data folder, so each song is looked up once; a
 song without lyrics is tried again after a week. Lyrics are shown only and
-never written to iBroadcast. Synced lyrics follow the music; click a line to
-play from there.
+never written to iBroadcast. Synced lyrics follow the music. Click a line to
+play from there. Use the **Full-screen lyrics** button in the lyrics panel
+to give the lyrics the whole screen. **Esc** returns to Now playing at the
+current playback position.
 
 ## Build and check
 

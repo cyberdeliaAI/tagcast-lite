@@ -34,6 +34,26 @@ pub(super) enum LyricsStatus {
     Failed(String),
 }
 
+#[derive(Clone, Copy)]
+enum LyricsScale {
+    Panel,
+    Fullscreen,
+}
+
+impl LyricsScale {
+    fn sizes(self) -> (f32, f32, f32) {
+        match self {
+            Self::Panel => (18.0, 24.0, 10.0),
+            Self::Fullscreen => (Size::DISPLAY, Size::HERO, 16.0),
+        }
+    }
+}
+
+struct LyricsFocus {
+    already_fullscreen: bool,
+    entered_fullscreen: bool,
+}
+
 /// What the view remembers between frames.
 #[derive(Default)]
 pub(super) struct NowState {
@@ -43,6 +63,7 @@ pub(super) struct NowState {
     wide: bool,
     pub lyrics: Option<LyricsStatus>,
     follow: bool,
+    focus: Option<LyricsFocus>,
     /// When the listener last scrolled the lyrics; following waits a moment after.
     scrolled: Option<Instant>,
 }
@@ -53,6 +74,46 @@ impl NowState {
             follow: true,
             ..Self::default()
         }
+    }
+
+    pub fn lyrics_focused(&self) -> bool {
+        self.focus.is_some()
+    }
+
+    pub fn open_lyrics_focus(&mut self, ctx: &egui::Context) {
+        let fullscreen = ctx.input(|input| input.viewport().fullscreen == Some(true));
+        self.focus = Some(LyricsFocus {
+            already_fullscreen: fullscreen,
+            entered_fullscreen: fullscreen,
+        });
+        self.scrolled = None;
+        if !fullscreen {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(true));
+        }
+    }
+
+    pub fn close_lyrics_focus(&mut self, ctx: &egui::Context) {
+        if let Some(focus) = self.focus.take() {
+            if !focus.already_fullscreen {
+                ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(false));
+            }
+            self.scrolled = None;
+        }
+    }
+
+    /// The OS can leave fullscreen independently of the controls in this view.
+    pub fn observe_fullscreen(&mut self, fullscreen: Option<bool>) -> bool {
+        let (Some(focus), Some(fullscreen)) = (&mut self.focus, fullscreen) else {
+            return false;
+        };
+        if fullscreen {
+            focus.entered_fullscreen = true;
+        } else if focus.entered_fullscreen {
+            self.focus = None;
+            self.scrolled = None;
+            return true;
+        }
+        false
     }
 
     /// Discard lyrics that arrive after the queue moves to a different song.
@@ -102,6 +163,12 @@ fn look_up(
         .ok();
 }
 
+/// The height of the lyrics panel in Now playing, from the height of the page.
+/// Its controls and source credit take about 100 points; the rest shows lines.
+fn lyrics_height(page: f32) -> f32 {
+    (page * 0.58).clamp(240.0, 560.0)
+}
+
 /// A flat background colour from the cover, kept dark (or light) enough that
 /// all text on it keeps at least 4.5:1 contrast.
 pub(super) fn tint(cover: Option<Color32>, colors: Colors) -> Color32 {
@@ -134,20 +201,8 @@ impl App {
         tint(cover, colors)
     }
 
-    pub(super) fn now_view(&mut self, ui: &mut Ui, actions: &mut Vec<Action>) {
-        let colors = theme::colors(ui.ctx());
-        let Some(entry) = self.queue.current_entry().cloned() else {
-            self.now_header(ui, actions);
-            ui.centered_and_justified(|ui| {
-                ui.label(
-                    RichText::new("Nothing is playing")
-                        .font(regular(Size::LEAD))
-                        .color(colors.muted),
-                );
-            });
-            return;
-        };
-        let track = entry.track.clone();
+    fn now_track(&mut self, ctx: &egui::Context) -> Option<(Arc<Track>, String)> {
+        let track = self.queue.current_entry()?.track.clone();
         let album = self.catalog.as_ref().and_then(|c| c.album_of(&track));
         let album_name = album.map_or(track.album.clone(), |a| a.name.clone());
 
@@ -165,30 +220,48 @@ impl App {
                 self.generation,
                 track.id,
                 query,
-                ui.ctx().clone(),
+                ctx.clone(),
             );
         }
 
-        let snapshot = self.player.output.snapshot();
+        Some((track, album_name))
+    }
+
+    pub(super) fn now_view(&mut self, ui: &mut Ui, actions: &mut Vec<Action>) {
         self.now_header(ui, actions);
+        let Some((track, album_name)) = self.now_track(ui.ctx()) else {
+            let colors = theme::colors(ui.ctx());
+            ui.centered_and_justified(|ui| {
+                ui.label(
+                    RichText::new("Nothing is playing")
+                        .font(regular(Size::LEAD))
+                        .color(colors.muted),
+                );
+            });
+            return;
+        };
+        let snapshot = self.player.output.snapshot();
         let viewport = ui.available_rect_before_wrap();
+        let lyrics_on = self.settings.lyrics;
         egui::ScrollArea::vertical()
             .id_salt("now-page")
             .auto_shrink([false, false])
             .show(ui, |ui| {
                 let width = ui.available_width();
-                // Reserve enough height for the lyrics controls and the source credit.
-                let lyrics_height = (viewport.height() * 0.46).clamp(230.0, 320.0);
-                let cover_limit = (viewport.height() * 0.43).clamp(110.0, 240.0);
-                if width >= 660.0 {
+                let cover_limit = (viewport.height() * 0.36).clamp(110.0, 280.0);
+                if width >= 760.0 {
+                    // The song with the queue under it, and the lyrics beside
+                    // both at full height. Without lyrics the queue takes their place.
+                    let height = viewport.height().max(420.0);
+                    let gap = 24.0;
+                    let left_width = ((width - gap) * 0.5).max(340.0);
                     ui.horizontal_top(|ui| {
-                        ui.spacing_mut().item_spacing.x = 20.0;
-                        let song_width = (width - 20.0) * 0.52;
+                        ui.spacing_mut().item_spacing.x = gap;
                         ui.allocate_ui_with_layout(
-                            vec2(song_width, 0.0),
+                            vec2(left_width, height),
                             Layout::top_down(Align::Min),
                             |ui| {
-                                ui.set_width(song_width);
+                                ui.set_width(left_width);
                                 self.now_song(
                                     ui,
                                     &track,
@@ -197,32 +270,123 @@ impl App {
                                     cover_limit,
                                     actions,
                                 );
+                                ui.add_space(18.0);
+                                if lyrics_on {
+                                    let used = ui.cursor().top() - ui.min_rect().top();
+                                    let rest = (height - used).max(200.0);
+                                    ui.allocate_ui_with_layout(
+                                        vec2(left_width, rest),
+                                        Layout::top_down(Align::Min),
+                                        |ui| {
+                                            ui.set_width(left_width);
+                                            self.now_queue(ui, actions);
+                                        },
+                                    );
+                                } else {
+                                    self.now_panel(ui, vec2(left_width, 0.0), &snapshot, actions);
+                                }
                             },
                         );
-                        self.now_panel(
-                            ui,
-                            vec2(width - song_width - 20.0, lyrics_height),
-                            &snapshot,
-                            actions,
-                        );
+                        let right_width = width - left_width - gap;
+                        if lyrics_on {
+                            self.now_panel(ui, vec2(right_width, height), &snapshot, actions);
+                        } else {
+                            ui.allocate_ui_with_layout(
+                                vec2(right_width, height),
+                                Layout::top_down(Align::Min),
+                                |ui| {
+                                    ui.set_width(right_width);
+                                    ui.set_min_height(height);
+                                    self.now_queue(ui, actions);
+                                },
+                            );
+                        }
                     });
                 } else {
                     self.now_song(ui, &track, &album_name, &snapshot, cover_limit, actions);
                     ui.add_space(12.0);
-                    self.now_panel(ui, vec2(width, lyrics_height), &snapshot, actions);
+                    // Room for several lines of lyrics besides their controls and
+                    // the source credit; the queue below scrolls with the page.
+                    self.now_panel(
+                        ui,
+                        vec2(width, lyrics_height(viewport.height())),
+                        &snapshot,
+                        actions,
+                    );
+                    ui.add_space(16.0);
+                    let height =
+                        (viewport.height() - (ui.cursor().top() - ui.min_rect().top())).max(200.0);
+                    ui.allocate_ui_with_layout(
+                        vec2(width, height),
+                        Layout::top_down(Align::Min),
+                        |ui| {
+                            ui.set_width(width);
+                            self.now_queue(ui, actions);
+                        },
+                    );
                 }
-                ui.add_space(16.0);
-                let height =
-                    (viewport.height() - (ui.cursor().top() - ui.min_rect().top())).max(200.0);
-                ui.allocate_ui_with_layout(
-                    vec2(width, height),
-                    Layout::top_down(Align::Min),
-                    |ui| {
-                        ui.set_width(width);
-                        self.now_queue(ui, actions);
-                    },
-                );
             });
+    }
+
+    pub(super) fn fullscreen_lyrics(&mut self, ui: &mut Ui, actions: &mut Vec<Action>) {
+        let colors = theme::colors(ui.ctx());
+        let current = self.now_track(ui.ctx());
+        ui.horizontal(|ui| {
+            if theme::pill(ui, Some(Icon::Back), "Back to Now playing", false)
+                .on_hover_text("Exit full-screen lyrics (Esc)")
+                .clicked()
+            {
+                actions.push(Action::ToggleLyricsFocus);
+            }
+            if current.is_some() {
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    let playing = self.now().1;
+                    for (icon, label, action) in [
+                        (Icon::Next, "Next", Action::Next),
+                        if playing {
+                            (Icon::Pause, "Pause", Action::TogglePlay)
+                        } else {
+                            (Icon::Play, "Play", Action::TogglePlay)
+                        },
+                        (Icon::Previous, "Previous", Action::Previous),
+                    ] {
+                        if theme::icon_button(ui, icon, 34.0, colors.text, label).clicked() {
+                            actions.push(action);
+                        }
+                    }
+                    self.lyrics_follow(ui);
+                });
+            }
+        });
+        ui.separator();
+        let Some((track, _)) = current else {
+            ui.centered_and_justified(|ui| {
+                ui.label(RichText::new("Nothing is playing").color(colors.muted));
+            });
+            return;
+        };
+        ui.add_space(12.0);
+        let size = vec2(ui.available_width().min(880.0), ui.available_height());
+        let snapshot = self.player.output.snapshot();
+        ui.vertical_centered(|ui| {
+            ui.allocate_ui_with_layout(size, Layout::top_down(Align::Min), |ui| {
+                ui.set_width(size.x);
+                ui.vertical_centered(|ui| {
+                    ui.add(
+                        egui::Label::new(RichText::new(&track.title).font(strong(Size::TITLE)))
+                            .truncate(),
+                    )
+                    .on_hover_text(&track.title);
+                    ui.label(
+                        RichText::new(catalog::artist_label(&track.artist))
+                            .font(regular(Size::LEAD))
+                            .color(colors.muted),
+                    );
+                });
+                ui.add_space(12.0);
+                self.now_lyrics(ui, &snapshot, LyricsScale::Fullscreen, actions);
+            });
+        });
     }
 
     fn now_song(
@@ -235,24 +399,11 @@ impl App {
         actions: &mut Vec<Action>,
     ) {
         let colors = theme::colors(ui.ctx());
-        ui.label(
-            RichText::new("NOW PLAYING")
-                .font(strong(Size::MICRO))
-                .color(colors.accent_text),
-        );
-        ui.add(
-            egui::Label::new(
-                RichText::new(&track.title)
-                    .font(strong(Size::TITLE))
-                    .color(colors.text),
-            )
-            .wrap(),
-        );
-        ui.add_space(10.0);
+        // The cover, with everything about the song in one block beside it.
         ui.horizontal_top(|ui| {
             let width = ui.available_width();
-            ui.spacing_mut().item_spacing.x = 16.0;
-            let side = (width * 0.41).clamp(78.0, cover_limit);
+            ui.spacing_mut().item_spacing.x = 18.0;
+            let side = (width * 0.45).clamp(96.0, cover_limit);
             let (cover, _) = ui.allocate_exact_size(Vec2::splat(side), Sense::hover());
             let texture = self.catalog.as_ref().and_then(|catalog| {
                 let artwork = catalog
@@ -263,10 +414,24 @@ impl App {
                     .get(artwork, size, &catalog.library)
                     .map(|image| image.0)
             });
-            theme::cover(ui.painter(), cover, texture, 8, album_name);
-            let text_width = (width - side - 16.0).max(1.0);
+            theme::cover(ui.painter(), cover, texture, 8);
+            let text_width = (width - side - 18.0).max(1.0);
             ui.allocate_ui_with_layout(vec2(text_width, 0.0), Layout::top_down(Align::Min), |ui| {
                 ui.set_width(text_width);
+                ui.label(
+                    RichText::new("NOW PLAYING")
+                        .font(strong(Size::MICRO))
+                        .color(colors.accent_text),
+                );
+                ui.add(
+                    egui::Label::new(
+                        RichText::new(&track.title)
+                            .font(strong(Size::TITLE))
+                            .color(colors.text),
+                    )
+                    .wrap(),
+                );
+                ui.add_space(4.0);
                 self.now_details(ui, track, album_name, snapshot, actions);
             });
         });
@@ -296,11 +461,6 @@ impl App {
                     ui.ctx()
                         .send_viewport_cmd(egui::ViewportCommand::Fullscreen(!fullscreen));
                 }
-                ui.label(
-                    RichText::new("Esc to close")
-                        .font(regular(Size::SMALL))
-                        .color(colors.muted),
-                );
             });
         });
         ui.add_space(12.0);
@@ -414,6 +574,15 @@ impl App {
             let more = theme::icon_button(ui, Icon::More, theme::PILL_HEIGHT, colors.text, "More");
             egui::Popup::menu(&more).show(|ui| {
                 ui.set_min_width(170.0);
+                if matches!(self.source, Some(super::Source::Account(_)))
+                    && catalog.is_some_and(|c| {
+                        !c.library.owner.is_empty() && c.track_index(track.id).is_some()
+                    })
+                    && ui.button("Add to playlist…").clicked()
+                {
+                    actions.push(Action::OpenPlaylistEdit(track.id));
+                    ui.close();
+                }
                 if let Some(id) = album_id
                     && ui.button("Go to album").clicked()
                 {
@@ -492,34 +661,53 @@ impl App {
                 .layout(Layout::top_down(Align::Min)),
         );
         let ui = &mut ui;
-        let synced =
-            matches!(&self.now.lyrics, Some(LyricsStatus::Ready(lyrics)) if lyrics.synced());
         ui.horizontal(|ui| {
             ui.label(
                 RichText::new("LYRICS")
                     .font(strong(Size::MICRO))
                     .color(colors.muted),
             );
-            if synced {
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    let mut follow = self.now.follow;
-                    if theme::toggle(ui, &mut follow, "Follow").changed() {
-                        self.now.follow = follow;
-                        self.now.scrolled = None;
-                    }
-                    ui.label(
-                        RichText::new("Follow")
-                            .font(regular(Size::SMALL))
-                            .color(colors.muted),
-                    );
-                });
-            }
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if theme::icon_button(
+                    ui,
+                    Icon::Fullscreen,
+                    26.0,
+                    colors.muted,
+                    "Full-screen lyrics",
+                )
+                .clicked()
+                {
+                    actions.push(Action::ToggleLyricsFocus);
+                }
+                self.lyrics_follow(ui);
+            });
         });
         ui.add_space(14.0);
-        self.now_lyrics(ui, snapshot, actions);
+        self.now_lyrics(ui, snapshot, LyricsScale::Panel, actions);
     }
 
-    fn now_lyrics(&mut self, ui: &mut Ui, snapshot: &Snapshot, actions: &mut Vec<Action>) {
+    /// Drawn right to left next to the lyrics or playback controls.
+    fn lyrics_follow(&mut self, ui: &mut Ui) {
+        if matches!(&self.now.lyrics, Some(LyricsStatus::Ready(lyrics)) if lyrics.synced()) {
+            let colors = theme::colors(ui.ctx());
+            if theme::toggle(ui, &mut self.now.follow, "Follow").changed() {
+                self.now.scrolled = None;
+            }
+            ui.label(
+                RichText::new("Follow")
+                    .font(regular(Size::SMALL))
+                    .color(colors.muted),
+            );
+        }
+    }
+
+    fn now_lyrics(
+        &mut self,
+        ui: &mut Ui,
+        snapshot: &Snapshot,
+        scale: LyricsScale,
+        actions: &mut Vec<Action>,
+    ) {
         let colors = theme::colors(ui.ctx());
         let footer = 26.0;
         let body = Rect::from_min_max(
@@ -573,19 +761,22 @@ impl App {
             Some(LyricsStatus::Ready(lyrics)) => match lyrics.as_ref() {
                 Lyrics::Synced(lines) => {
                     let lines = lines.clone();
-                    self.synced_lines(&mut area, &lines, snapshot.position, actions);
+                    self.synced_lines(&mut area, &lines, snapshot.position, scale, actions);
                 }
                 Lyrics::Plain(lines) => {
+                    let (size, _, gap) = scale.sizes();
                     egui::ScrollArea::vertical()
-                        .id_salt("plain-lyrics")
+                        .id_salt(("plain-lyrics", self.now.track))
                         .auto_shrink([false, false])
                         .show(&mut area, |ui| {
                             for line in lines {
-                                ui.label(
-                                    RichText::new(line)
-                                        .font(regular(Size::LEAD))
-                                        .color(colors.text),
+                                ui.add(
+                                    egui::Label::new(
+                                        RichText::new(line).font(regular(size)).color(colors.text),
+                                    )
+                                    .wrap(),
                                 );
+                                ui.add_space(gap * 0.5);
                             }
                         });
                 }
@@ -658,9 +849,11 @@ impl App {
         ui: &mut Ui,
         lines: &[Line],
         position: f64,
+        scale: LyricsScale,
         actions: &mut Vec<Action>,
     ) {
         let colors = theme::colors(ui.ctx());
+        let (size, active_size, gap) = scale.sizes();
         let current = lyrics::current_line(lines, position);
         let rect = ui.max_rect();
         // Scrolling by hand pauses following for a few seconds.
@@ -673,15 +866,17 @@ impl App {
                 .scrolled
                 .is_none_or(|at| at.elapsed() > Duration::from_secs(4));
         egui::ScrollArea::vertical()
-            .id_salt("synced-lyrics")
+            .id_salt(("synced-lyrics", self.now.track))
+            // With reduced motion the next line jumps into place.
+            .animated(!theme::reduced_motion(ui.ctx()))
             .auto_shrink([false, false])
             .show(ui, |ui| {
                 ui.add_space(rect.height() * 0.3);
                 for (index, line) in lines.iter().enumerate() {
                     let (font, color) = match current {
-                        Some(at) if at == index => (strong(Size::HEADING), colors.text),
-                        Some(at) if index < at => (regular(Size::LEAD), colors.faint),
-                        _ => (regular(Size::LEAD), colors.muted),
+                        Some(at) if at == index => (strong(active_size), colors.text),
+                        Some(at) if index < at => (regular(size), colors.faint),
+                        _ => (regular(size), colors.muted),
                     };
                     let text = if line.text.is_empty() {
                         "♪"
@@ -696,14 +891,40 @@ impl App {
                     if Some(index) == current && follow {
                         response.scroll_to_me(Some(Align::Center));
                     }
-                    if response
-                        .on_hover_cursor(CursorIcon::PointingHand)
-                        .on_hover_text(format!("Play from {}", format_time(line.start)))
-                        .clicked()
-                    {
+                    let start = format_time(line.start);
+                    response.widget_info(|| {
+                        egui::WidgetInfo::labeled(
+                            egui::Role::Button,
+                            true,
+                            format!("{text}, play from {start}"),
+                        )
+                    });
+                    // A tooltip would cover the next line: underline the line
+                    // like other links and show where it starts beside it.
+                    if response.hovered() {
+                        ui.painter().hline(
+                            response.rect.x_range(),
+                            response.rect.bottom() + 1.0,
+                            Stroke::new(1.0, color),
+                        );
+                        let time = ui.painter().layout_no_wrap(
+                            start.clone(),
+                            regular(Size::SMALL),
+                            colors.muted,
+                        );
+                        let left = response.rect.right() + 10.0;
+                        if left + time.size().x <= ui.max_rect().right() {
+                            ui.painter().galley(
+                                pos2(left, response.rect.center().y - time.size().y / 2.0),
+                                time,
+                                colors.muted,
+                            );
+                        }
+                    }
+                    if response.on_hover_cursor(CursorIcon::PointingHand).clicked() {
                         actions.push(Action::Seek(line.start));
                     }
-                    ui.add_space(8.0);
+                    ui.add_space(gap);
                 }
                 ui.add_space(rect.height() * 0.4);
             });
@@ -802,21 +1023,55 @@ impl App {
         let cover =
             Rect::from_center_size(pos2(rect.left() + 54.0, rect.center().y), Vec2::splat(38.0));
         let album = catalog.and_then(|c| c.album_of(track));
-        let texture = catalog
-            .and_then(|c| {
-                self.art.get(
-                    album.map_or(track.artwork, |a| a.artwork),
-                    ArtSize::Small,
-                    &c.library,
-                )
-            })
-            .map(|t| t.0);
-        theme::cover(painter, cover, texture, 4, &track.album);
+        let album_name = album.map_or(track.album.as_str(), |a| a.name.as_str());
+        let artist = catalog::artist_label(&track.artist);
+        // Songs that follow one from the same album form a group under its
+        // cover and names, which they leave out.
+        let previous = index
+            .checked_sub(1)
+            .and_then(|previous| self.queue.items.get(previous))
+            .map(|entry| &entry.track);
+        let grouped = previous.is_some_and(|previous| {
+            match (album, catalog.and_then(|c| c.album_of(previous))) {
+                (Some(album), Some(other)) => album.id == other.id,
+                _ => !track.album.is_empty() && previous.album == track.album,
+            }
+        });
+        let new_artist = previous.is_none_or(|previous| previous.artist != track.artist);
+        if grouped {
+            painter.vline(
+                cover.center().x,
+                rect.y_range(),
+                Stroke::new(2.0, colors.line),
+            );
+        } else {
+            let texture = catalog
+                .and_then(|c| {
+                    self.art.get(
+                        album.map_or(track.artwork, |a| a.artwork),
+                        ArtSize::Small,
+                        &c.library,
+                    )
+                })
+                .map(|t| t.0);
+            theme::cover(painter, cover, texture, 4);
+        }
         let x = cover.right() + 10.0;
         let width = (rect.right() - x - 90.0).max(1.0);
+        let detail = match (grouped, new_artist) {
+            (true, false) => String::new(),
+            (true, true) => artist.to_owned(),
+            (false, _) if album_name.is_empty() => artist.to_owned(),
+            (false, _) => format!("{artist} · {album_name}"),
+        };
+        let title_y = if detail.is_empty() {
+            rect.center().y - 8.0
+        } else {
+            rect.center().y - 17.0
+        };
         clipped(
             painter,
-            pos2(x, rect.center().y - 17.0),
+            pos2(x, title_y),
             &track.title,
             strong(Size::BODY),
             if active {
@@ -826,21 +1081,16 @@ impl App {
             },
             width,
         );
-        let artist = catalog::artist_label(&track.artist);
-        let album = album.map_or(track.album.as_str(), |a| a.name.as_str());
-        let detail = if album.is_empty() {
-            artist.to_owned()
-        } else {
-            format!("{artist} · {album}")
-        };
-        clipped(
-            painter,
-            pos2(x, rect.center().y + 2.0),
-            &detail,
-            regular(Size::SMALL),
-            colors.muted,
-            width,
-        );
+        if !detail.is_empty() {
+            clipped(
+                painter,
+                pos2(x, rect.center().y + 2.0),
+                &detail,
+                regular(Size::SMALL),
+                colors.muted,
+                width,
+            );
+        }
         if track.seconds > 0.0 {
             ui.painter().text(
                 pos2(rect.right() - 38.0, rect.center().y),
@@ -913,6 +1163,15 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn lyrics_get_more_room_on_taller_pages() {
+        // A 840 point window leaves a page of about 650 points.
+        assert!(lyrics_height(650.0) >= 370.0);
+        assert!(lyrics_height(650.0) < 650.0 - 200.0);
+        assert_eq!(lyrics_height(300.0), 240.0);
+        assert_eq!(lyrics_height(2000.0), 560.0);
+    }
 
     #[test]
     fn the_tint_keeps_text_readable() {
