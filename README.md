@@ -104,7 +104,11 @@ When upgrading from 0.3.6 or earlier, sign in once to authorize Tagcast Lite's
 own iBroadcast registration. Use the same iBroadcast account to access your
 locally saved favourites, queue and listening history.
 
-- **Sidebar:** Listen (Now playing, Favourites, Recently played, Browse) sits above Library
+- **Home** is the start page. It shows a row each of recently played albums, recently added
+  albums (newest uploads first, with their upload date) and random picks from your library,
+  as many as fit the window. **Show all** opens your listening history or Albums sorted by
+  upload date; **Shuffle again** picks other albums. Right-click an album for the queue commands.
+- **Sidebar:** Listen (Home, Now playing, Favourites, Recently played, Browse) sits above Library
   (Songs, Albums, Artists). Both stay in place while the playlists scroll. Drag the sidebar's edge to make room for
   long playlist names, or hide it with the sidebar button at its top (⌥⌘S). Browse by genre, tag or year. Search finds artists, albums, songs and
   playlists as you type; ⌘K jumps to it.
