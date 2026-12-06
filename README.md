@@ -48,48 +48,52 @@ The cask is maintained in the [Cyberdelia Homebrew tap](https://github.com/cyber
 
 ## Screenshots
 
-![Now playing for Night Boat To Cairo by Madness, with the cover, quality tags and synced lyrics](docs/screenshots/now-playing.jpg)
+Screenshots from Tagcast Lite v0.7.0.
 
-### Album
+![Home with recently played and recently added albums, library counts and playback controls](docs/screenshots/v0.7.0/home.webp)
 
-![One Step Beyond (35th Anniversary) by Madness with its track list, album details and more albums by the artist](docs/screenshots/album.jpg)
+### Now playing
 
-### Search
+![Now playing with album artwork, the play queue, synced lyrics and the Expand lyrics button](docs/screenshots/v0.7.0/now-playing.webp)
 
-![Search results for madness with the artist as top result, matching songs, artists and albums](docs/screenshots/search.jpg)
+### Playlists
 
-### Mini player
-
-<img src="docs/screenshots/mini-player.png" width="420" alt="Mini player showing Extra by Ken Ishii, with a seek bar and pin control">
+![Searchable playlist grid with cover art, song counts, playing times and a Grid or List switch](docs/screenshots/v0.7.0/playlists.webp)
 
 <details>
 <summary>More screenshots</summary>
 
-### Search results filtered to albums
+### Expanded lyrics
 
-![The 22 albums that match madness, shown as a cover grid](docs/screenshots/search-albums.jpg)
+![Expanded lyrics with the current line highlighted, a Follow switch and playback controls](docs/screenshots/v0.7.0/expanded-lyrics.webp)
+
+### Albums
+
+![Album grid in random order with large cover art](docs/screenshots/v0.7.0/albums.webp)
+
+### Browse by genre
+
+![Searchable genre cards sorted by album count](docs/screenshots/v0.7.0/genres.webp)
+
+### Browse by year
+
+![Release years grouped by decade, with collection counts and decade shortcuts](docs/screenshots/v0.7.0/years.webp)
 
 ### Artists
 
-![Album artists in random order with round photos and album counts, at the medium size](docs/screenshots/artists.jpg)
+![Artist grid with round portraits and the Amber theme](docs/screenshots/v0.7.0/artists.webp)
 
-### Appearance
+### Artist discography
 
-![Appearance settings with Dark, Light and System modes and the theme gallery, with Lite selected](docs/screenshots/appearance.jpg)
+![Joe Cocker’s artist page with albums sorted by year and playback actions](docs/screenshots/v0.7.0/artist-albums.webp)
 
-### Themes
+### Artist biography
 
-![The player and its settings in the Catppuccin theme](docs/screenshots/theme-catppuccin.jpg)
+![About tab on Joe Cocker’s artist page](docs/screenshots/v0.7.0/artist-about.webp)
 
-![The player and its settings in the light version of the Dracula theme](docs/screenshots/theme-light.jpg)
+### Album actions
 
-### Account
-
-![Account settings with the iBroadcast plan, library totals, Reload and the option to ignore The when sorting](docs/screenshots/account.jpg)
-
-### About and updates
-
-![About settings showing version 0.5.0, up to date, with links to the source code, iBroadcast and the licence](docs/screenshots/updates.jpg)
+![Album menu on ABC’s artist page with playback, queue and favourites actions](docs/screenshots/v0.7.0/artist-album-menu.webp)
 
 </details>
 
