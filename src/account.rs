@@ -21,6 +21,7 @@ use unicode_normalization::{UnicodeNormalization, char::is_combining_mark};
 use crate::{APP_NAME, CancellationToken, Failure, Result};
 
 mod album_sets;
+pub mod playlist_edit;
 pub use album_sets::AlbumSet;
 
 // Public OAuth identifier for Tagcast Lite's own iBroadcast registration.
@@ -33,7 +34,7 @@ const VERSION: &str = env!("CARGO_PKG_VERSION");
 const READ_TIMEOUT: Duration = Duration::from_secs(8);
 const LIBRARY_READ_TIMEOUT: Duration = Duration::from_secs(120);
 const LIBRARY_LIMIT: usize = 192 * 1024 * 1024;
-const LIBRARY_FORMAT: u32 = 9;
+const LIBRARY_FORMAT: u32 = 11;
 const UPLOAD_METADATA_FORMAT: u32 = 4;
 const OLDEST_LIBRARY_FORMAT: u32 = 3;
 const ARTWORK_SERVER: &str = "https://artwork.ibroadcast.com";
@@ -160,6 +161,8 @@ struct Tokens {
     expires: u64,
     #[serde(default)]
     owner: String,
+    #[serde(skip)]
+    playlist_write: bool,
 }
 
 #[derive(Deserialize)]
@@ -167,6 +170,8 @@ struct Grant {
     access_token: String,
     refresh_token: Option<String>,
     expires_in: u64,
+    #[serde(default)]
+    scope: Option<Value>,
 }
 
 #[derive(Deserialize)]
@@ -223,8 +228,20 @@ fn now() -> u64 {
         .as_secs()
 }
 
-fn grant(data: Grant, prior: &str) -> Result<Tokens> {
-    let refresh = data.refresh_token.unwrap_or_else(|| prior.into());
+fn grant(data: Grant, prior: Option<&Tokens>) -> Result<Tokens> {
+    let refresh = data
+        .refresh_token
+        .unwrap_or_else(|| prior.map_or_else(String::new, |tokens| tokens.refresh.clone()));
+    let playlist_write = match &data.scope {
+        Some(Value::String(scopes)) => scopes
+            .split_whitespace()
+            .any(|scope| scope == playlist_edit::WRITE_SCOPE),
+        Some(Value::Array(scopes)) => scopes
+            .iter()
+            .any(|scope| scope == playlist_edit::WRITE_SCOPE),
+        Some(_) => false,
+        None => prior.is_some_and(|tokens| tokens.playlist_write),
+    };
     if data.access_token.is_empty() || refresh.is_empty() || data.expires_in == 0 {
         return Err(Failure::Auth);
     }
@@ -233,6 +250,7 @@ fn grant(data: Grant, prior: &str) -> Result<Tokens> {
         refresh,
         expires: now().saturating_add(data.expires_in),
         owner: String::new(),
+        playlist_write,
     })
 }
 
@@ -262,6 +280,24 @@ pub struct LibraryStamp {
     combined: bool,
 }
 
+impl LibraryStamp {
+    fn from_status(status: &Value) -> Result<Self> {
+        let user = &status["user"];
+        let mut owner = scalar(&user["id"]);
+        if owner.is_empty() {
+            owner = scalar(&user["user_id"]);
+        }
+        if owner.parse::<u64>().ok().filter(|id| *id > 0).is_none() {
+            return Err(Failure::Invalid("iBroadcast did not identify the account"));
+        }
+        Ok(Self {
+            owner,
+            revision: scalar(&status["status"]["lastmodified"]),
+            combined: truth(&user["preferences"]["combine_sets"]),
+        })
+    }
+}
+
 pub enum LibraryUpdate {
     Current { premium: bool, username: String },
     Replaced(Box<Library>),
@@ -272,6 +308,7 @@ pub struct Account {
     client_id: String,
     tokens: Mutex<Tokens>,
     refresh_gate: Mutex<()>,
+    persist_tokens: bool,
     session: Session,
 }
 
@@ -288,7 +325,7 @@ impl Account {
             Some(bytes) => serde_json::from_slice(&bytes)
                 .map_err(|_| Failure::Invalid("Stored sign-in is unreadable. Sign out first"))?,
             None => {
-                let tokens = Self::device_login(&http, &client_id, stop, display)?;
+                let tokens = Self::device_login(&http, &client_id, SCOPES, stop, display)?;
                 if stop.is_cancelled() {
                     return Err(Failure::Cancelled);
                 }
@@ -301,6 +338,7 @@ impl Account {
             client_id,
             tokens: Mutex::new(tokens),
             refresh_gate: Mutex::new(()),
+            persist_tokens: true,
             session,
         }))
     }
@@ -308,6 +346,7 @@ impl Account {
     fn device_login(
         http: &Http,
         client_id: &str,
+        scopes: &str,
         stop: &CancellationToken,
         display: impl Fn(&str, &str),
     ) -> Result<Tokens> {
@@ -316,7 +355,7 @@ impl Account {
                 stop,
                 http.client
                     .get(format!("{OAUTH}/device/code"))
-                    .query(&[("client_id", client_id), ("scope", SCOPES)]),
+                    .query(&[("client_id", client_id), ("scope", scopes)]),
             )?,
         )?;
         let code: DeviceCode = http.object(stop, response, 16_384)?;
@@ -366,7 +405,7 @@ impl Account {
             if ok {
                 return grant(
                     serde_json::from_value(value).map_err(|_| Failure::Auth)?,
-                    "",
+                    None,
                 );
             }
             match value["error"].as_str() {
@@ -430,15 +469,27 @@ impl Account {
         }
         let mut next = grant(
             serde_json::from_value(data).map_err(|_| Failure::Auth)?,
-            &current.refresh,
+            Some(&current),
         )?;
         self.session.publish(|| {
             let mut tokens = self.tokens.lock().unwrap();
             next.owner.clone_from(&tokens.owner);
             *tokens = next.clone();
-            save_tokens(&self.client_id, &next)?;
+            if self.persist_tokens {
+                save_tokens(&self.client_id, &next)?;
+            }
             Ok(next)
         })
+    }
+
+    fn live_tokens(&self, stop: &CancellationToken) -> Result<Tokens> {
+        self.session.publish(|| Ok(()))?;
+        let current = self.tokens.lock().unwrap().clone();
+        if now() >= current.expires {
+            self.renew(&current, stop)
+        } else {
+            Ok(current)
+        }
     }
 
     pub fn authorized<T>(
@@ -446,13 +497,7 @@ impl Account {
         stop: &CancellationToken,
         send: impl Fn(&str) -> Result<T>,
     ) -> Result<T> {
-        self.session.publish(|| Ok(()))?;
-        let current = self.tokens.lock().unwrap().clone();
-        let current = if now() >= current.expires {
-            self.renew(&current, stop)?
-        } else {
-            current
-        };
+        let current = self.live_tokens(stop)?;
         match send(&current.access) {
             Err(Failure::Auth) => {
                 let renewed = self.renew(&current, stop)?;
@@ -506,18 +551,7 @@ impl Account {
     ) -> Result<LibraryUpdate> {
         let status = self.read_api(stop, "status")?;
         let user = &status["user"];
-        let mut owner = scalar(&user["id"]);
-        if owner.is_empty() {
-            owner = scalar(&user["user_id"]);
-        }
-        if owner.parse::<u64>().ok().filter(|id| *id > 0).is_none() {
-            return Err(Failure::Invalid("iBroadcast did not identify the account"));
-        }
-        let stamp = LibraryStamp {
-            owner,
-            revision: scalar(&status["status"]["lastmodified"]),
-            combined: truth(&user["preferences"]["combine_sets"]),
-        };
+        let stamp = LibraryStamp::from_status(&status)?;
         let premium = truth(&user["premium"]);
         let username = tidy(&scalar(&user["username"]));
         // A verified status belongs to the same authenticated connection. Bind
@@ -784,6 +818,9 @@ pub struct Track {
     pub artwork: u64,
     #[serde(default)]
     pub year: u32,
+    /// The iBroadcast upload date, with a time when available.
+    #[serde(default)]
+    pub added: u64,
     #[serde(default)]
     pub album_artist: String,
     #[serde(skip)]
@@ -800,6 +837,8 @@ pub struct Playlist {
     pub description: String,
     pub tracks: Vec<u64>,
     pub folder: bool,
+    #[serde(default)]
+    pub editable: bool,
 }
 
 #[derive(Clone, Default, Serialize, Deserialize)]
@@ -850,6 +889,17 @@ fn entry<'a>(row: &'a Value, table: &Value, key: &str) -> &'a Value {
     } else {
         &row[key]
     }
+}
+
+fn playlist_title(row: &Value, table: &Value) -> String {
+    clean(entry(row, table, "name").as_str().unwrap_or("Playlist"))
+}
+
+fn editable_playlist(row: &Value, table: &Value) -> bool {
+    let kind = entry(row, table, "type");
+    (kind.is_null() || matches!(kind.as_str(), Some("" | "playlist")))
+        && !truth(entry(row, table, "system_created"))
+        && !truth(entry(row, table, "trashed"))
 }
 
 fn additional_artists<'a>(
@@ -1256,6 +1306,7 @@ impl Library {
                 mime: field("type").as_str().unwrap_or_default().into(),
                 artwork: number(field("artwork_id")),
                 year,
+                added,
                 album_artist,
                 search: String::new(),
             }));
@@ -1284,7 +1335,8 @@ impl Library {
                             .to_owned(),
                         folder: entry(row, playlists, "type") == "folder"
                             && !truth(entry(row, playlists, "system_created")),
-                        title: clean(entry(row, playlists, "name").as_str().unwrap_or("Playlist")),
+                        title: playlist_title(row, playlists),
+                        editable: editable_playlist(row, playlists),
                         tracks: ids.iter().map(number).filter(|id| *id > 0).collect(),
                     });
                 }
@@ -1506,7 +1558,7 @@ mod tests {
         let http = Http::new().unwrap();
         let stop = CancellationToken::new();
         let displayed = std::cell::Cell::new(false);
-        let result = Account::device_login(&http, CLIENT_ID, &stop, |address, _| {
+        let result = Account::device_login(&http, CLIENT_ID, SCOPES, &stop, |address, _| {
             assert!(verification_url(address).is_ok());
             displayed.set(true);
             stop.cancel();

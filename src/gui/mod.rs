@@ -7,8 +7,11 @@ mod discovery;
 mod grid;
 mod listening;
 mod media;
+#[cfg(target_os = "macos")]
+mod menu;
 mod mini;
 mod now;
+mod playlist_edit;
 mod queue;
 mod queue_scroll;
 mod theme;
@@ -120,6 +123,106 @@ fn copy_preferences(from: &Path, to: &Path) -> std::io::Result<()> {
         return Err(std::io::Error::other("Preferences file is too large"));
     }
     write_private_once(to, |file| file.write_all(&data))
+}
+
+#[cfg(test)]
+mod history_tests {
+    use super::*;
+
+    /// Runs two frames with a text field, focused in the first one when
+    /// `focus`, and returns what `history_key` makes of `events` in the second.
+    fn history_key_after(events: Vec<egui::Event>, focus: bool) -> Option<Action> {
+        let ctx = egui::Context::default();
+        let mut text = String::new();
+        let mut result = None;
+        for frame in 0..2 {
+            let input = egui::RawInput {
+                events: if frame == 1 {
+                    events.clone()
+                } else {
+                    Vec::new()
+                },
+                ..Default::default()
+            };
+            let mut output = ctx.run_ui(input, |ui| {
+                // As `App::keyboard`: before the page draws.
+                let typing = ui.ctx().egui_wants_keyboard_input();
+                if frame == 1 {
+                    assert_eq!(
+                        typing, focus,
+                        "the field has the keyboard only when focused"
+                    );
+                    result = ui.ctx().input_mut(|input| history_key(input, typing));
+                }
+                let field = ui.text_edit_singleline(&mut text);
+                if focus && frame == 0 {
+                    field.request_focus();
+                }
+            });
+            output.textures_delta.clear();
+        }
+        result
+    }
+
+    fn press(modifiers: egui::Modifiers, key: Key) -> Vec<egui::Event> {
+        vec![egui::Event::Key {
+            key,
+            physical_key: Some(key),
+            pressed: true,
+            repeat: false,
+            modifiers,
+        }]
+    }
+
+    #[test]
+    fn command_brackets_go_back_and_forward() {
+        let command = egui::Modifiers::COMMAND;
+        assert!(matches!(
+            history_key_after(press(command, Key::OpenBracket), false),
+            Some(Action::Back)
+        ));
+        assert!(matches!(
+            history_key_after(press(command, Key::CloseBracket), false),
+            Some(Action::Forward)
+        ));
+        assert!(history_key_after(press(egui::Modifiers::NONE, Key::OpenBracket), false).is_none());
+        assert!(history_key_after(press(command, Key::ArrowLeft), false).is_none());
+    }
+
+    #[test]
+    fn a_focused_text_field_keeps_the_command_brackets() {
+        let command = egui::Modifiers::COMMAND;
+        assert!(history_key_after(press(command, Key::OpenBracket), true).is_none());
+        assert!(history_key_after(press(command, Key::CloseBracket), true).is_none());
+    }
+
+    #[test]
+    fn history_keeps_the_latest_pages() {
+        let mut history = Vec::new();
+        for id in 0..70 {
+            remember(
+                &mut history,
+                Visit {
+                    page: Page::Album(id),
+                    now_open: false,
+                    selected: None,
+                    search: None,
+                    album_sort: None,
+                },
+            );
+        }
+        assert_eq!(history.len(), 64);
+        assert!(
+            history
+                .first()
+                .is_some_and(|visit| visit.page == Page::Album(6))
+        );
+        assert!(
+            history
+                .last()
+                .is_some_and(|visit| visit.page == Page::Album(69))
+        );
+    }
 }
 
 #[cfg(test)]
@@ -355,6 +458,31 @@ struct Visit {
     album_sort: Option<(AlbumSort, bool)>,
 }
 
+/// Adds a page to the Back or Forward history, which keep the latest 64.
+fn remember(history: &mut Vec<Visit>, visit: Visit) {
+    history.push(visit);
+    if history.len() > 64 {
+        history.remove(0);
+    }
+}
+
+/// ⌘[ and ⌘] (Ctrl on Windows and Linux) go back and forward, as in a
+/// browser and as the menu items of the same name. While a text field or
+/// another control has the keyboard they do nothing, like ⌘← and ⌘→.
+fn history_key(input: &mut egui::InputState, typing: bool) -> Option<Action> {
+    if typing {
+        return None;
+    }
+    let command = egui::Modifiers::COMMAND;
+    if input.consume_key(command, Key::OpenBracket) {
+        Some(Action::Back)
+    } else if input.consume_key(command, Key::CloseBracket) {
+        Some(Action::Forward)
+    } else {
+        None
+    }
+}
+
 #[derive(Clone, PartialEq, Eq, Hash, Debug)]
 pub enum Collection {
     Favourites,
@@ -368,6 +496,8 @@ pub enum Action {
     /// the back arrow only appears after following a link from there.
     Show(Page),
     Back,
+    /// Returns to the page that `Back` left, as in a browser.
+    Forward,
     /// `shuffle`: `Some(true)` for a Shuffle button, `Some(false)` for Play, `None` keeps the mode.
     Play {
         tracks: Vec<usize>,
@@ -415,6 +545,7 @@ pub enum Action {
     SetAlbumArtistsOnly(bool),
     /// Opens or closes the Now playing view.
     ToggleNowPlaying,
+    ToggleLyricsFocus,
     ToggleSidebar,
     SetLyrics(bool),
     /// Plays through the named output, or the system default for `None`.
@@ -423,6 +554,8 @@ pub enum Action {
     FindLyrics(bool),
     /// Closes Now playing and opens the Up next panel.
     OpenUpNext,
+    OpenPlaylistEdit(u64),
+    PlaylistEdit(playlist_edit::Intent),
     OpenAccount,
     AskSignOut,
     DownloadUpdate,
@@ -432,6 +565,7 @@ pub enum Action {
 enum Message {
     Code(String, String),
     Connected(Result<Arc<Account>>),
+    PlaylistEdit(u64, playlist_edit::Reply),
     Cache(Box<Catalog>),
     Library(Result<CatalogUpdate>),
     /// The same library, sorted again after a sorting setting changed.
@@ -451,6 +585,7 @@ enum CatalogUpdate {
 struct Browse {
     kind: BrowseKind,
     sort: BrowseSort,
+    reversed: bool,
     query: String,
     rows: Option<Vec<usize>>,
     album_rows: Option<BrowseAlbumRows>,
@@ -494,6 +629,8 @@ pub struct App {
     fixture: bool,
     mini: mini::MiniPlayer,
     appearance: appearance::Preferences,
+    /// When the system's Reduce motion setting was last read.
+    motion_checked: Option<Instant>,
     settings_window: appearance::SettingsWindow,
     client_id: Option<String>,
     ctx: egui::Context,
@@ -516,6 +653,7 @@ pub struct App {
     /// The Now playing view covers the page.
     now_open: bool,
     now: now::NowState,
+    playlists: playlist_edit::Panel,
     /// Audio outputs to choose from in Settings.
     devices: Vec<String>,
     /// Settings was open last frame.
@@ -536,6 +674,8 @@ pub struct App {
     settings: Settings,
     page: Page,
     history: Vec<Visit>,
+    /// Pages left with Back, most recent last. Following a link clears it.
+    forward: Vec<Visit>,
     query: String,
     /// What the sidebar search field shows while search results are not on screen.
     search_draft: String,
@@ -552,6 +692,8 @@ pub struct App {
     seeking: Option<(f64, Instant)>,
     title: String,
     toast: Option<(String, Instant)>,
+    #[cfg(target_os = "macos")]
+    menu_bar: Option<menu::MenuBar>,
 }
 
 impl App {
@@ -592,6 +734,7 @@ impl App {
             fixture: false,
             mini: mini::MiniPlayer::new(cc.storage),
             appearance,
+            motion_checked: Some(Instant::now()),
             settings_window: appearance::SettingsWindow::default(),
             client_id: options.client_id,
             ctx: cc.egui_ctx.clone(),
@@ -612,6 +755,7 @@ impl App {
             queue_overlay: false,
             now_open: false,
             now: now::NowState::new(),
+            playlists: Default::default(),
             devices: Vec::new(),
             settings_shown: false,
             listening: listening::Listening::default(),
@@ -630,6 +774,7 @@ impl App {
             settings,
             page: Page::Albums,
             history: Vec::new(),
+            forward: Vec::new(),
             query: String::new(),
             search_draft: String::new(),
             search: None,
@@ -643,6 +788,8 @@ impl App {
             seeking: None,
             title: String::new(),
             toast: None,
+            #[cfg(target_os = "macos")]
+            menu_bar: menu::MenuBar::new(&cc.egui_ctx),
         };
         #[cfg(debug_assertions)]
         if app.open_fixture() {
@@ -741,7 +888,7 @@ impl App {
     }
 
     fn load_library(&mut self, force: bool) {
-        if self.loading.is_some() {
+        if self.loading.is_some() || self.playlists.saving() {
             return;
         }
         let Some(Source::Account(account)) = &self.source else {
@@ -781,6 +928,8 @@ impl App {
     }
 
     fn sign_out(&mut self) {
+        self.now.close_lyrics_focus(&self.ctx);
+        self.playlists.reset();
         self.flush_listening();
         self.listening_owner.clear();
         self.listening = listening::Listening::default();
@@ -803,6 +952,7 @@ impl App {
         self.search = None;
         self.query.clear();
         self.history.clear();
+        self.forward.clear();
         self.page = Page::Albums;
         self.art.clear();
         if let Err(error) = logout(self.client_id.clone()) {
@@ -832,6 +982,7 @@ impl App {
                     *error = (failure != Failure::Cancelled).then_some(failure);
                 }
             }
+            Message::PlaylistEdit(attempt, reply) => self.playlist_reply(attempt, reply),
             Message::Cache(catalog) => self.library_ready(*catalog),
             Message::Resorted(catalog) => self.resorted(*catalog),
             Message::Lyrics { track, result } => self.now.lyrics_ready(track, result),
@@ -904,6 +1055,7 @@ impl App {
             .as_ref()
             .is_some_and(|old| old.library.owner != catalog.library.owner)
         {
+            self.playlists.reset();
             self.flush_listening();
             self.art.clear();
             self.player.stop();
@@ -956,6 +1108,7 @@ impl App {
             self.page = Page::Albums;
         }
         self.history.clear();
+        self.forward.clear();
         self.search = None;
         self.collection_rows = None;
         self.browse.rows = None;
@@ -1159,6 +1312,7 @@ impl App {
             Action::Go(page) => self.go(page),
             Action::Show(page) => self.show(page),
             Action::Back => self.back(),
+            Action::Forward => self.forward(),
             Action::Play {
                 tracks,
                 start,
@@ -1264,8 +1418,27 @@ impl App {
                     self.page = Page::Artists(self.artist_role());
                 }
             }
+            Action::OpenPlaylistEdit(track) => self.open_playlist_edit(track),
+            Action::PlaylistEdit(intent) => self.playlist_intent(intent),
             Action::OpenAccount => self.settings_window.open(appearance::Section::Account),
-            Action::ToggleNowPlaying => self.now_open = !self.now_open && !self.mini.active(),
+            Action::ToggleNowPlaying => {
+                if self.now.lyrics_focused() {
+                    self.now.close_lyrics_focus(&self.ctx);
+                } else {
+                    self.now_open = !self.now_open && !self.mini.active();
+                }
+            }
+            Action::ToggleLyricsFocus => {
+                if self.now.lyrics_focused() {
+                    self.now.close_lyrics_focus(&self.ctx);
+                } else if self.now_open
+                    && self.settings.lyrics
+                    && !self.mini.active()
+                    && self.queue.current_entry().is_some()
+                {
+                    self.now.open_lyrics_focus(&self.ctx);
+                }
+            }
             Action::ToggleSidebar => self.settings.sidebar_hidden = !self.settings.sidebar_hidden,
             Action::SetLyrics(on) => {
                 self.settings.lyrics = on;
@@ -1436,6 +1609,7 @@ impl App {
 
     /// Opens a page from the sidebar and starts a new history there.
     pub fn show(&mut self, page: Page) {
+        self.now.close_lyrics_focus(&self.ctx);
         self.now_open = false;
         if self.page == Page::Search {
             self.query.clear();
@@ -1443,18 +1617,27 @@ impl App {
         self.discovery.leave();
         self.page = page;
         self.history.clear();
+        self.forward.clear();
     }
 
     pub fn go(&mut self, page: Page) {
+        self.now.close_lyrics_focus(&self.ctx);
         let now_open = std::mem::take(&mut self.now_open);
         if page == self.page && !now_open {
             return;
         }
         self.discovery.leave();
         let previous = std::mem::replace(&mut self.page, page);
-        let search = (previous == Page::Search)
+        let visit = self.visit(previous, now_open);
+        remember(&mut self.history, visit);
+        self.forward.clear();
+    }
+
+    /// `page` as it is left now, so Back or Forward can show it the same way.
+    fn visit(&self, page: Page, now_open: bool) -> Visit {
+        let search = (page == Page::Search)
             .then(|| (self.query.clone(), self.search_tab, self.search_shown));
-        let album_sort = match &previous {
+        let album_sort = match &page {
             Page::Albums | Page::BrowseAlbums(_) => {
                 Some((self.settings.album_sort, self.settings.album_sort_reversed))
             }
@@ -1464,50 +1647,74 @@ impl App {
             )),
             _ => None,
         };
-        self.history.push(Visit {
-            page: previous,
+        Visit {
+            page,
             now_open,
             selected: self.selected,
             search,
             album_sort,
-        });
-        if self.history.len() > 64 {
-            self.history.remove(0);
         }
     }
 
+    fn restore(&mut self, visit: Visit) {
+        self.discovery.leave();
+        if self.page == Page::Search {
+            self.query.clear();
+        }
+        if let Some((query, tab, shown)) = visit.search {
+            self.query = query;
+            let query = self.query.trim();
+            if self.search.as_ref().is_none_or(|(q, _)| q != query)
+                && let Some(catalog) = &self.catalog
+            {
+                self.search = Some((query.to_owned(), Arc::new(catalog.search(query))));
+            }
+            self.search_tab = tab;
+            self.search_shown = shown;
+        }
+        if let Some((sort, reversed)) = visit.album_sort {
+            if matches!(visit.page, Page::Artist(..)) {
+                self.settings.discography_sort = sort;
+                self.settings.discography_reversed = reversed;
+            } else {
+                self.settings.album_sort = sort;
+                self.settings.album_sort_reversed = reversed;
+            }
+        }
+        self.now_open = visit.now_open;
+        self.selected = visit.selected;
+        self.page = visit.page;
+    }
+
     pub fn back(&mut self) {
+        if self.now.lyrics_focused() {
+            self.now.close_lyrics_focus(&self.ctx);
+            return;
+        }
         if std::mem::take(&mut self.now_open) {
             return;
         }
         if let Some(visit) = self.history.pop() {
-            self.discovery.leave();
-            if self.page == Page::Search {
-                self.query.clear();
+            // Clearing the search field goes back as well: an empty search
+            // is nothing to return to.
+            let left = (self.page != Page::Search || !self.query.trim().is_empty())
+                .then(|| self.visit(self.page.clone(), false));
+            self.restore(visit);
+            if let Some(left) = left {
+                remember(&mut self.forward, left);
             }
-            if let Some((query, tab, shown)) = visit.search {
-                self.query = query;
-                let query = self.query.trim();
-                if self.search.as_ref().is_none_or(|(q, _)| q != query)
-                    && let Some(catalog) = &self.catalog
-                {
-                    self.search = Some((query.to_owned(), Arc::new(catalog.search(query))));
-                }
-                self.search_tab = tab;
-                self.search_shown = shown;
-            }
-            if let Some((sort, reversed)) = visit.album_sort {
-                if matches!(visit.page, Page::Artist(..)) {
-                    self.settings.discography_sort = sort;
-                    self.settings.discography_reversed = reversed;
-                } else {
-                    self.settings.album_sort = sort;
-                    self.settings.album_sort_reversed = reversed;
-                }
-            }
-            self.now_open = visit.now_open;
-            self.selected = visit.selected;
-            self.page = visit.page;
+        }
+    }
+
+    pub fn forward(&mut self) {
+        if self.now.lyrics_focused() {
+            return;
+        }
+        if let Some(visit) = self.forward.pop() {
+            let now_open = std::mem::take(&mut self.now_open);
+            let left = self.visit(self.page.clone(), now_open);
+            self.restore(visit);
+            remember(&mut self.history, left);
         }
     }
 
@@ -1519,32 +1726,52 @@ impl App {
         let menu_open = egui::Popup::is_any_open(ctx);
         ctx.input_mut(|input| {
             let command = egui::Modifiers::COMMAND;
-            if input.consume_key(egui::Modifiers::COMMAND | egui::Modifiers::SHIFT, Key::M) {
-                actions.push(Action::ToggleMiniPlayer);
-            }
-            if input.consume_key(command, Key::F) || input.consume_key(command, Key::K) {
-                if self.mini.active() {
+            if self.now.lyrics_focused() {
+                if input.consume_key(egui::Modifiers::NONE, Key::Escape)
+                    || input.consume_key(command, Key::L)
+                {
+                    actions.push(Action::ToggleLyricsFocus);
+                    return;
+                }
+            } else {
+                if input.consume_key(egui::Modifiers::COMMAND | egui::Modifiers::SHIFT, Key::M) {
                     actions.push(Action::ToggleMiniPlayer);
                 }
-                self.search_focus = true;
-            }
-            if !self.mini.active() && input.consume_key(command, Key::U) {
-                actions.push(Action::ToggleQueuePanel);
-            }
-            if !self.mini.active() && input.consume_key(command, Key::L) {
-                actions.push(Action::ToggleNowPlaying);
-            }
-            if !self.mini.active() && input.consume_key(command | egui::Modifiers::ALT, Key::S) {
-                actions.push(Action::ToggleSidebar);
-            }
-            if input.consume_key(command, Key::Comma) {
-                if self.mini.active() {
-                    actions.push(Action::ToggleMiniPlayer);
+                if input.consume_key(command, Key::F) || input.consume_key(command, Key::K) {
+                    if self.mini.active() {
+                        actions.push(Action::ToggleMiniPlayer);
+                    }
+                    self.search_focus = true;
                 }
-                actions.push(Action::OpenSettings);
+                if !self.mini.active() && input.consume_key(command, Key::U) {
+                    actions.push(Action::ToggleQueuePanel);
+                }
+                if !self.mini.active() && input.consume_key(command, Key::L) {
+                    actions.push(Action::ToggleNowPlaying);
+                }
+                if !self.mini.active() && input.consume_key(command | egui::Modifiers::ALT, Key::S)
+                {
+                    actions.push(Action::ToggleSidebar);
+                }
+                if input.consume_key(command, Key::Comma) {
+                    if self.mini.active() {
+                        actions.push(Action::ToggleMiniPlayer);
+                    }
+                    actions.push(Action::OpenSettings);
+                }
+                if !self.mini.active() && input.pointer.button_pressed(egui::PointerButton::Extra1)
+                {
+                    actions.push(Action::Back);
+                }
+                if !self.mini.active() && input.pointer.button_pressed(egui::PointerButton::Extra2)
+                {
+                    actions.push(Action::Forward);
+                }
             }
-            if !self.mini.active() && input.pointer.button_pressed(egui::PointerButton::Extra1) {
-                actions.push(Action::Back);
+            if !self.mini.active()
+                && let Some(action) = history_key(input, typing)
+            {
+                actions.push(action);
             }
             if typing {
                 return;
@@ -1568,11 +1795,10 @@ impl App {
                 actions.push(Action::Seek((position - 10.0).max(0.0)));
             }
             if input.consume_key(command, Key::ArrowUp) {
-                self.settings.volume = (self.settings.volume + 0.05).min(1.0);
-                self.settings.muted = false;
+                self.nudge_volume(true);
             }
             if input.consume_key(command, Key::ArrowDown) {
-                self.settings.volume = (self.settings.volume - 0.05).max(0.0);
+                self.nudge_volume(false);
             }
             if !menu_open && input.consume_key(egui::Modifiers::NONE, Key::Escape) {
                 actions.push(if self.mini.active() {
@@ -1592,6 +1818,16 @@ impl App {
         });
         actions
     }
+
+    /// One step of the volume shortcuts; turning it up also unmutes.
+    fn nudge_volume(&mut self, up: bool) {
+        if up {
+            self.settings.volume = (self.settings.volume + 0.05).min(1.0);
+            self.settings.muted = false;
+        } else {
+            self.settings.volume = (self.settings.volume - 0.05).max(0.0);
+        }
+    }
 }
 
 impl Drop for App {
@@ -1608,7 +1844,23 @@ impl Drop for App {
 }
 
 impl eframe::App for App {
+    #[cfg(target_os = "macos")]
+    fn raw_input_hook(&mut self, _ctx: &egui::Context, raw_input: &mut egui::RawInput) {
+        if let Some(bar) = &mut self.menu_bar {
+            bar.input(raw_input);
+        }
+    }
+
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        // Reduce motion set to System follows the Mac's setting, also when it
+        // changes while Lite runs; asking once a second is plenty.
+        if self
+            .motion_checked
+            .is_none_or(|at| at.elapsed() >= Duration::from_secs(1))
+        {
+            self.motion_checked = Some(Instant::now());
+            self.appearance.apply_motion(ctx);
+        }
         if self
             .updates
             .poll(ctx, self.settings.automatic_updates && !self.fixture)
@@ -1720,6 +1972,17 @@ impl eframe::App for App {
         if let Stage::SignIn { busy: true, .. } = self.stage {
             ctx.request_repaint_after(Duration::from_millis(100));
         }
+        // Here rather than in `ui`, which does not run while the window is
+        // minimized or covered: Pause and Next in the menu bar still answer.
+        #[cfg(target_os = "macos")]
+        {
+            let mut actions = Vec::new();
+            self.menu_actions(&mut actions);
+            for action in actions {
+                self.apply(action);
+            }
+            self.show_menu_bar();
+        }
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
@@ -1763,17 +2026,40 @@ impl eframe::App for App {
             }
             return;
         }
-        let mut actions = if self.settings_window.open {
+        let fullscreen = ctx.input(|input| input.viewport().fullscreen);
+        if self.now.observe_fullscreen(fullscreen) {
+            // An OS fullscreen exit and its Escape key can arrive in the same frame.
+            ctx.input_mut(|input| input.consume_key(egui::Modifiers::NONE, Key::Escape));
+        }
+        let mut actions = if self.settings_window.open || self.playlists.is_open() {
             Vec::new()
         } else {
             self.keyboard(&ctx)
         };
         // A full-screen window has no title bar to keep clear of.
-        let top = if ctx.input(|input| input.viewport().fullscreen == Some(true)) {
+        let top = if fullscreen == Some(true) {
             0
         } else {
             TITLE_BAR
         };
+        if self.now.lyrics_focused() {
+            egui::CentralPanel::default()
+                .frame(theme::panel(
+                    colors.bg,
+                    Margin {
+                        left: 28,
+                        right: 28,
+                        top: top + 16,
+                        bottom: 18,
+                    },
+                ))
+                .show(ui, |ui| self.fullscreen_lyrics(ui, &mut actions));
+            self.toast(&ctx);
+            for action in actions {
+                self.apply(action);
+            }
+            return;
+        }
         if self.mini.active() {
             egui::CentralPanel::default()
                 .frame(theme::panel(
@@ -1915,6 +2201,10 @@ impl eframe::App for App {
         }
         self.toast(&ctx);
         self.show_settings(&ctx, &mut actions);
+        if let Some(catalog) = &self.catalog {
+            self.playlists
+                .show(&ctx, catalog, self.loading.is_some(), &mut actions);
+        }
         for action in actions {
             self.apply(action);
         }
@@ -1969,6 +2259,7 @@ impl App {
             background_info: self.settings.background_info,
             lyrics: self.settings.lyrics,
             signed_in: self.source.is_some(),
+            playlist_edits: self.playlists.enabled(),
             loading: self.loading.is_some(),
             library_error: self.library_error.as_ref(),
             library: self.catalog.as_ref().map(|catalog| {
@@ -2073,7 +2364,7 @@ impl App {
                                             ui.label(RichText::new(error).color(colors.error));
                                             ui.add_space(10.0);
                                         } else {
-                                            ui.label(RichText::new("Sign in once with a device code. The player only reads your library.").color(colors.muted));
+                                            ui.label(RichText::new("Sign in with a device code to read your library.").color(colors.muted));
                                             ui.add_space(10.0);
                                         }
                                         if theme::pill(ui, None, "Sign in with iBroadcast", true).clicked() {
@@ -2104,7 +2395,12 @@ impl App {
         let Some((text, at)) = &self.toast else {
             return;
         };
-        let fade = (4.0 - at.elapsed().as_secs_f32()).clamp(0.0, 0.4) / 0.4;
+        // The last 0.4 seconds fade it out, unless motion is reduced.
+        let fade = if theme::reduced_motion(ctx) {
+            1.0
+        } else {
+            (4.0 - at.elapsed().as_secs_f32()).clamp(0.0, 0.4) / 0.4
+        };
         let screen = ctx.content_rect();
         egui::Area::new(egui::Id::unique("toast"))
             .order(egui::Order::Foreground)

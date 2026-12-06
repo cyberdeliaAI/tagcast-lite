@@ -71,16 +71,9 @@ impl Album {
     }
 
     /// The latest upload date of the album's songs, like "2024-03-12".
-    pub fn added_date(&self) -> Option<String> {
-        (self.added > 0).then(|| {
-            let date = self.added / 1_000_000;
-            format!(
-                "{:04}-{:02}-{:02}",
-                date / 10_000,
-                date / 100 % 100,
-                date % 100
-            )
-        })
+    /// The upload date to read, such as "2 Oct 2026".
+    pub fn added_label(&self) -> Option<String> {
+        added_label(self.added)
     }
 
     /// The iBroadcast album rating, 1 to 5, or 0 when unrated.
@@ -90,7 +83,7 @@ impl Album {
 
     pub fn sort_detail(&self, sort: AlbumSort) -> Option<String> {
         match sort {
-            AlbumSort::Added => self.added_date().map(|date| format!("Added {date}")),
+            AlbumSort::Added => self.added_label().map(|date| format!("Added {date}")),
             AlbumSort::Rating if self.rating > 0 => Some(format!("Rating {}/5", self.rating)),
             _ => None,
         }
@@ -265,6 +258,29 @@ fn sort_albums(albums: &[Album], order: &mut [usize], sort: AlbumSort, reversed:
     }
 }
 
+pub fn added_date(added: u64) -> Option<String> {
+    (added > 0).then(|| {
+        let date = added / 1_000_000;
+        format!(
+            "{:04}-{:02}-{:02}",
+            date / 10_000,
+            date / 100 % 100,
+            date % 100
+        )
+    })
+}
+
+/// Like [`added_date`], with the month as a word: "2 Oct 2026".
+pub fn added_label(added: u64) -> Option<String> {
+    const MONTHS: [&str; 12] = [
+        "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+    ];
+    let date = added / 1_000_000;
+    let month = (date / 100 % 100) as usize;
+    (added > 0 && (1..=12).contains(&month))
+        .then(|| format!("{} {} {}", date % 100, MONTHS[month - 1], date / 10_000))
+}
+
 fn compare_known<T: Ord + Default + PartialEq>(a: T, b: T, descending: bool) -> Ordering {
     (a == T::default())
         .cmp(&(b == T::default()))
@@ -305,8 +321,19 @@ pub enum BrowseSort {
     #[default]
     Tracks,
     Albums,
-    Ascending,
-    Descending,
+    /// By name, or by year for years.
+    Name,
+}
+
+impl BrowseSort {
+    /// Counts and years start with the most and the newest, like album sorting.
+    pub fn descending(self, years: bool, reversed: bool) -> bool {
+        let natural = match self {
+            Self::Tracks | Self::Albums => true,
+            Self::Name => years,
+        };
+        natural ^ reversed
+    }
 }
 
 pub struct GroupSummary {
@@ -328,7 +355,7 @@ impl GroupSummary {
         }
     }
 
-    pub fn order(groups: &[Self], query: &str, sort: BrowseSort) -> Vec<usize> {
+    pub fn order(groups: &[Self], query: &str, sort: BrowseSort, descending: bool) -> Vec<usize> {
         let folded = fold(query);
         let words: Vec<_> = folded.split_whitespace().collect();
         let mut order: Vec<_> = groups
@@ -343,13 +370,23 @@ impl GroupSummary {
             .collect();
         order.sort_unstable_by(|&left, &right| {
             let (a, b) = (&groups[left], &groups[right]);
-            let by_name = || (a.year, &a.search, &a.name).cmp(&(b.year, &b.search, &b.name));
-            match sort {
-                BrowseSort::Tracks => b.tracks.cmp(&a.tracks).then_with(by_name),
-                BrowseSort::Albums => b.albums.cmp(&a.albums).then_with(by_name),
-                BrowseSort::Ascending => by_name(),
-                BrowseSort::Descending => by_name().reverse(),
-            }
+            let count = |group: &Self| match sort {
+                BrowseSort::Tracks => group.tracks,
+                BrowseSort::Albums => group.albums,
+                BrowseSort::Name => 0,
+            };
+            let by_count = if descending {
+                count(b).cmp(&count(a))
+            } else {
+                count(a).cmp(&count(b))
+            };
+            // Equal counts keep their names in order either way.
+            let by_name = (a.year, &a.search, &a.name).cmp(&(b.year, &b.search, &b.name));
+            by_count.then(if sort == BrowseSort::Name && descending {
+                by_name.reverse()
+            } else {
+                by_name
+            })
         });
         order
     }
@@ -365,6 +402,7 @@ pub enum SongSort {
     Title,
     Album,
     Year,
+    Added,
     Time,
 }
 
@@ -1112,11 +1150,14 @@ impl Catalog {
                 (sort_key(&t.album, the), t.disc, t.number)
             }),
             SongSort::Year => order.sort_by_key(|&i| tracks[i].year),
+            SongSort::Added => {
+                order.sort_by(|&a, &b| compare_known(tracks[a].added, tracks[b].added, descending))
+            }
             SongSort::Time => {
                 order.sort_by(|&a, &b| tracks[a].seconds.total_cmp(&tracks[b].seconds))
             }
         }
-        if descending {
+        if descending && sort != SongSort::Added {
             order.reverse();
         }
         let order = Arc::new(order);
@@ -1229,6 +1270,16 @@ impl Catalog {
             .or_else(|| artists.first().map(|&i| TopResult::Artist(i)))
             .or_else(|| albums.first().map(|&i| TopResult::Album(i)))
             .or_else(|| tracks.first().map(|&i| TopResult::Song(i)));
+        // With an artist on top, that artist's own songs lead the songs,
+        // ahead of other artists' titles that only contain the words.
+        if let Some(TopResult::Artist(artist)) = top {
+            let own: HashSet<usize> = self.artists[artist]
+                .credits
+                .iter()
+                .flat_map(|credits| credits.tracks.iter().copied())
+                .collect();
+            tracks[..via_album_artist].sort_by_key(|track| !own.contains(track));
+        }
         SearchResults {
             artists,
             albums,
@@ -1787,6 +1838,42 @@ mod tests {
     }
 
     #[test]
+    fn song_upload_order_uses_time_and_places_unknown_dates_last_in_both_directions() {
+        let raw = serde_json::json!({"library": {
+            "artists": {},
+            "albums": {},
+            "tracks": {
+                "10": {"title":"Morning", "file":"/128/fixture/10", "year":2024,
+                       "uploaded_on":"2025-01-03", "uploaded_time":"08:15:00"},
+                "20": {"title":"No date", "file":"/128/fixture/20", "year":2026},
+                "30": {"title":"Evening", "file":"/128/fixture/30", "year":1980,
+                       "uploaded_on":"2025-01-03", "uploaded_time":"20:15:00"},
+                "40": {"title":"Invalid date", "file":"/128/fixture/40",
+                       "uploaded_on":"2025-02-29"}
+            }
+        }});
+        let mut catalog = Catalog::new(Library::parse(&raw).unwrap());
+        for (descending, expected) in [(true, [30, 10]), (false, [10, 30])] {
+            let order = catalog.song_order(SongSort::Added, descending);
+            let ids: Vec<_> = order.iter().map(|&index| catalog.track(index).id).collect();
+            assert_eq!(ids[..2], expected);
+            assert!(
+                order[2..]
+                    .iter()
+                    .all(|&index| catalog.track(index).added == 0)
+            );
+        }
+
+        let old_track = catalog.track(catalog.track_index(10).unwrap());
+        assert_eq!(added_date(old_track.added).as_deref(), Some("2025-01-03"));
+        assert_eq!(added_label(old_track.added).as_deref(), Some("3 Jan 2025"));
+        assert_eq!(added_label(0), None);
+        let mut cached = serde_json::to_value(old_track).unwrap();
+        cached.as_object_mut().unwrap().remove("added");
+        assert_eq!(serde_json::from_value::<Track>(cached).unwrap().added, 0);
+    }
+
+    #[test]
     fn album_sort_keeps_release_year_distinct_from_upload_and_reverses() {
         let mut catalog = sample();
         for (sort, first) in [
@@ -1804,7 +1891,7 @@ mod tests {
         let cure = &catalog.albums[catalog.album_index[&10]];
         assert_eq!(
             cure.sort_detail(AlbumSort::Added).as_deref(),
-            Some("Added 2022-04-01")
+            Some("Added 1 Apr 2022")
         );
         assert_eq!(
             cure.sort_detail(AlbumSort::Rating).as_deref(),
@@ -1845,22 +1932,36 @@ mod tests {
     fn browse_cards_count_distinct_active_members_and_preserve_labels() {
         let mut catalog = sample();
         let genres = catalog.groups(BrowseKind::Genres);
-        let by_tracks = GroupSummary::order(genres, "", BrowseSort::Tracks);
+        let by_tracks = GroupSummary::order(genres, "", BrowseSort::Tracks, true);
         let rock = &genres[by_tracks[0]];
         assert_eq!(
             (rock.name.as_str(), rock.albums, rock.tracks),
             ("Rock", 2, 3)
         );
         assert!(genres.iter().any(|group| group.name == "Pop;Rock"));
-        let matched = GroupSummary::order(genres, "electro pop", BrowseSort::Ascending);
+        let matched = GroupSummary::order(genres, "electro pop", BrowseSort::Name, false);
         assert_eq!(matched.len(), 1);
         assert_eq!(genres[matched[0]].name, "Électro Pop");
+        // Reversed counts still list equal counts by name.
+        let fewest = GroupSummary::order(genres, "", BrowseSort::Tracks, false);
+        assert_eq!(genres[*fewest.last().unwrap()].name, "Rock");
+        let counts: Vec<_> = fewest.iter().map(|&i| genres[i].tracks).collect();
+        assert!(counts.is_sorted());
+        for pair in fewest.windows(2) {
+            let (a, b) = (&genres[pair[0]], &genres[pair[1]]);
+            if a.tracks == b.tracks {
+                assert!(a.search <= b.search);
+            }
+        }
         let tag = &catalog.groups(BrowseKind::Tags)[0];
         assert_eq!((tag.albums, tag.tracks), (2, 2));
         let years = catalog.groups(BrowseKind::Years);
-        let by_year = GroupSummary::order(years, "", BrowseSort::Descending);
+        let by_year = GroupSummary::order(years, "", BrowseSort::Name, true);
         let latest = &years[by_year[0]];
         assert_eq!((latest.year(), latest.albums, latest.tracks), (1993, 1, 2));
+        assert!(!BrowseSort::Tracks.descending(false, true));
+        assert!(BrowseSort::Name.descending(true, false));
+        assert!(!BrowseSort::Name.descending(false, false));
     }
 
     #[test]
@@ -1912,6 +2013,38 @@ mod tests {
         assert_eq!(results.tracks.len(), 1);
         assert_eq!(catalog.search("debut").albums.len(), 1);
         assert_eq!(count(12345, "song", "songs"), "12,345 songs");
+    }
+
+    #[test]
+    fn an_artist_on_top_leads_the_songs_with_its_own() {
+        let catalog = Catalog::new(
+            Library::parse(&json!({"library": {
+                "artists": {"map": {"name": 0}, "1": ["Morphine"], "2": ["The Cure"]},
+                "albums": {"map": {"name": 0, "artist_id": 1}, "10": ["Yes", 1], "20": ["Wish", 2]},
+                "tracks": {
+                    "map": {"title": 0, "artist_id": 1, "album_id": 2, "file": 3},
+                    "1": ["Cure for Pain", 1, 10, "/128/a/1"],
+                    "2": ["Friday I'm in Love", 2, 20, "/128/a/2"],
+                    "3": ["High", 2, 20, "/128/a/3"]
+                }
+            }}))
+            .unwrap(),
+        );
+        let results = catalog.search("the cure");
+        assert!(matches!(results.top, Some(TopResult::Artist(_))));
+        let titles: Vec<_> = results
+            .tracks
+            .iter()
+            .map(|&i| catalog.track(i).title.as_str())
+            .collect();
+        assert_eq!(titles, ["Friday I'm in Love", "High"]);
+        let results = catalog.search("cure");
+        let titles: Vec<_> = results
+            .tracks
+            .iter()
+            .map(|&i| catalog.track(i).title.as_str())
+            .collect();
+        assert_eq!(titles, ["Friday I'm in Love", "High", "Cure for Pain"]);
     }
 
     #[test]
