@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.7.0
+
+A new Home page, easier library browsing and more room for lyrics.
+
+- **Home.** Start with recently played albums, recently added albums and random picks from your library. Open the full history or album list, or shuffle the picks again.
+- **Playlists.** Open a searchable grid or list from one item under Listen. Cards show the cover, song count and playing time. In Now playing, **Add to playlist** can add the current song to an existing playlist. Lite starts with read access and asks for write permission only when you enable playlist editing for that session.
+- **Songs.** Filter by title, artist or album and sort by **Date Added**. Play, Shuffle and queue actions use the filtered results. The Year column makes room on narrow tables and comes back when the window is wider.
+- **Now playing.** See larger LRCLIB lyrics and choose **Expand lyrics** for a dedicated full-screen view. In the queue, consecutive songs from the same album share a cover. Menu items have more room for their hover highlight.
+- **Albums and search.** Album details have a separate card and a **More by this artist** section. Album tiles have playback, queue and favourites actions. Search hides empty tabs and puts the top artist's own songs first. TheAudioDB album notes can retry with the base title after a miss on a recognised remaster suffix.
+- **macOS and appearance.** Use native app menus, back and forward shortcuts, and playback controls in the Dock menu. **Reduce motion** can follow your Mac or be set manually. Covers use a neutral placeholder and fade in when motion is enabled.
+
 ## 0.6.0
 
 Artist pages, discovery and the Now playing layout get an update.

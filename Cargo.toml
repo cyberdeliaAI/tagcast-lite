@@ -1,11 +1,11 @@
 [package]
 name = "tagcast-player"
-version = "0.6.0"
+version = "0.7.0"
 edition = "2024"
 rust-version = "1.95"
 publish = false
 license = "MIT"
-description = "Lightweight read-only iBroadcast desktop player"
+description = "Lightweight desktop player for iBroadcast"
 
 [dependencies]
 cpal = "0.16"

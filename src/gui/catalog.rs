@@ -421,12 +421,21 @@ struct DiscographyOrder {
     albums: Arc<Vec<usize>>,
 }
 
+struct FilteredSongs {
+    sort: SongSort,
+    descending: bool,
+    query: String,
+    tracks: Arc<Vec<usize>>,
+    seconds: f64,
+}
+
 pub struct Catalog {
     pub library: Library,
     pub by_id: HashMap<u64, usize>,
     playlists_by_id: HashMap<u64, usize>,
     pub playlist_count: usize,
     open_playlist: Option<Arc<PlaylistDetail>>,
+    playlist_stats: HashMap<usize, (usize, f64)>,
     groups: HashMap<BrowseKind, Vec<GroupSummary>>,
     pub albums: Vec<Album>,
     pub album_index: HashMap<u64, usize>,
@@ -440,6 +449,7 @@ pub struct Catalog {
     discography: Option<DiscographyOrder>,
     album_orders: HashMap<(AlbumSort, bool), Arc<Vec<usize>>>,
     song_orders: HashMap<(SongSort, bool), Arc<Vec<usize>>>,
+    filtered_songs: Option<FilteredSongs>,
     /// Names sort as if a leading "The" were not there.
     pub ignore_the: bool,
 }
@@ -698,6 +708,7 @@ impl Catalog {
             playlists_by_id,
             playlist_count,
             open_playlist: None,
+            playlist_stats: HashMap::new(),
             groups: HashMap::new(),
             albums,
             album_index,
@@ -709,6 +720,7 @@ impl Catalog {
             discography: None,
             album_orders: HashMap::new(),
             song_orders: HashMap::new(),
+            filtered_songs: None,
             ignore_the,
         };
         catalog.index_album_labels();
@@ -1011,6 +1023,20 @@ impl Catalog {
         self.artist_counts[role as usize]
     }
 
+    /// Count playable entries on demand without building a playlist's cover mosaic.
+    pub fn playlist_stats(&mut self, index: usize) -> (usize, f64) {
+        let playlist = &self.library.playlists[index];
+        *self.playlist_stats.entry(index).or_insert_with(|| {
+            playlist
+                .tracks
+                .iter()
+                .filter_map(|id| self.by_id.get(id))
+                .fold((0, 0.0), |(count, seconds), &row| {
+                    (count + 1, seconds + self.library.tracks[row].seconds)
+                })
+        })
+    }
+
     /// Resolve only the open playlist. Replacing the library also drops this cache.
     pub fn playlist_detail(&mut self, index: usize) -> Option<Arc<PlaylistDetail>> {
         if let Some(detail) = &self.open_playlist
@@ -1201,6 +1227,41 @@ impl Catalog {
         let order = Arc::new(order);
         self.song_orders.insert((sort, descending), order.clone());
         order
+    }
+
+    pub fn filtered_song_order(
+        &mut self,
+        sort: SongSort,
+        descending: bool,
+        query: &str,
+    ) -> (Arc<Vec<usize>>, f64) {
+        let query = query.trim();
+        if query.is_empty() {
+            self.filtered_songs = None;
+            return (self.song_order(sort, descending), self.total_seconds);
+        }
+        if let Some(result) = &self.filtered_songs
+            && (result.sort, result.descending, result.query.as_str()) == (sort, descending, query)
+        {
+            return (result.tracks.clone(), result.seconds);
+        }
+
+        let order = self.song_order(sort, descending);
+        let tracks: Arc<Vec<_>> = Arc::new(
+            self.match_song_positions(&order, query)
+                .into_iter()
+                .map(|position| order[position])
+                .collect(),
+        );
+        let seconds = tracks.iter().map(|&row| self.track(row).seconds).sum();
+        self.filtered_songs = Some(FilteredSongs {
+            sort,
+            descending,
+            query: query.to_owned(),
+            tracks: tracks.clone(),
+            seconds,
+        });
+        (tracks, seconds)
     }
 
     pub fn artist_order(
@@ -1599,6 +1660,7 @@ mod tests {
         let folder = catalog.playlist_index(3).unwrap();
         assert!(catalog.open_playlist.is_none());
         assert!(catalog.playlist_detail(folder).is_none());
+        assert_eq!(catalog.playlist_stats(mix), (9, 70.0));
         assert!(catalog.open_playlist.is_none());
         let detail = catalog.playlist_detail(mix).unwrap();
         assert_eq!(detail.covers, [12, 33, 34, 35]);
@@ -1814,6 +1876,28 @@ mod tests {
             c.match_song_positions(&indices, "nothing like this")
                 .is_empty()
         );
+    }
+
+    #[test]
+    fn filtered_song_order_keeps_sorting_and_uses_matching_durations() {
+        let mut catalog = sample();
+        let (oldest, duration) = catalog.filtered_song_order(SongSort::Added, false, "cure");
+        let (newest, _) = catalog.filtered_song_order(SongSort::Added, true, "cure");
+        let ids = |rows: &[usize]| {
+            rows.iter()
+                .map(|&row| catalog.track(row).id)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(ids(&oldest), [1, 2]);
+        assert_eq!(ids(&newest), [2, 1]);
+        assert_eq!(duration, 760.0);
+
+        let (empty, duration) = catalog.filtered_song_order(SongSort::Added, true, "no match");
+        assert!(empty.is_empty());
+        assert_eq!(duration, 0.0);
+        let (all, duration) = catalog.filtered_song_order(SongSort::Added, true, " ");
+        assert_eq!(all.len(), 4);
+        assert_eq!(duration, catalog.total_seconds);
     }
 
     #[test]

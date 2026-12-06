@@ -238,6 +238,69 @@ fn similar(stop: &CancellationToken, artist: &str) -> Lookup<Vec<String>> {
 struct Note {
     text: String,
     id: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    matched_title: Option<String>,
+}
+
+/// Strip only a final remaster label. Live, remix and other edition names
+/// describe a different recording or release and stay part of the title.
+fn without_remaster(title: &str) -> Option<&str> {
+    let title = title.trim_end();
+    let (base, label) = title
+        .strip_suffix(')')
+        .and_then(|title| title.rsplit_once('('))
+        .or_else(|| {
+            title
+                .strip_suffix(']')
+                .and_then(|title| title.rsplit_once('['))
+        })
+        .or_else(|| {
+            [" - ", " – ", " — "]
+                .iter()
+                .filter_map(|separator| title.rsplit_once(separator))
+                .max_by_key(|(base, _)| base.len())
+        })?;
+    let base = base.trim_end();
+    let mut remaster = false;
+    for word in label
+        .split(|c: char| c.is_whitespace() || c == ',' || c == '-')
+        .filter(|word| !word.is_empty())
+    {
+        match word.to_ascii_lowercase().as_str() {
+            "remaster" | "remastered" => remaster = true,
+            "digitally" | "digital" | "edition" | "version" => {}
+            year if year.len() == 4 && year.bytes().all(|byte| byte.is_ascii_digit()) => {}
+            _ => return None,
+        }
+    }
+    (remaster && !base.is_empty()).then_some(base)
+}
+
+fn remaster_fallback(subject: &Subject) -> Option<Subject> {
+    let Subject::Album(artist, title) = subject else {
+        return None;
+    };
+    Some(Subject::Album(
+        artist.clone(),
+        without_remaster(title)?.to_owned(),
+    ))
+}
+
+fn lookup_note(
+    subject: &Subject,
+    fallback: Option<&Subject>,
+    mut query: impl FnMut(&Subject) -> Lookup<Option<Note>>,
+) -> Lookup<Option<Note>> {
+    match (query(subject)?, fallback) {
+        (None, Some(fallback)) => {
+            let Some(mut note) = query(fallback)? else {
+                return Ok(None);
+            };
+            note.matched_title = Some(fallback.title().to_owned());
+            Ok(Some(note))
+        }
+        (note, _) => Ok(note),
+    }
 }
 
 fn note_from(data: &Value, subject: &Subject) -> Lookup<Option<Note>> {
@@ -286,6 +349,7 @@ fn note_from(data: &Value, subject: &Subject) -> Lookup<Option<Note>> {
     Ok(Some(Note {
         text: text.chars().take(32_000).collect(),
         id,
+        matched_title: None,
     }))
 }
 
@@ -294,7 +358,25 @@ struct Entry {
     subject: Subject,
     time: u64,
     note: Option<Note>,
+    #[serde(default)]
+    remaster_checked: bool,
 }
+
+impl Entry {
+    fn is_fresh(&self, now: u64, has_fallback: bool) -> bool {
+        if self.note.is_none() && has_fallback && !self.remaster_checked {
+            // An earlier version cached the miss after the first query alone.
+            return false;
+        }
+        let ttl = if self.note.is_some() {
+            30 * 86400
+        } else {
+            86400
+        };
+        self.time <= now && now - self.time < ttl
+    }
+}
+
 static CACHE_LOCK: Mutex<()> = Mutex::new(());
 fn cached_notes(path: &std::path::Path) -> Vec<Entry> {
     File::open(path)
@@ -310,31 +392,35 @@ fn background(stop: &CancellationToken, subject: &Subject) -> Lookup<Option<Note
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
         .as_secs();
+    let fallback = remaster_fallback(subject);
     if let Some(path) = &path
-        && let Some(entry) = cached_notes(path).into_iter().find(|e| {
-            &e.subject == subject
-                && e.time <= now
-                && now - e.time < if e.note.is_some() { 30 * 86400 } else { 86400 }
-        })
+        && let Some(entry) = cached_notes(path)
+            .into_iter()
+            .find(|e| &e.subject == subject && e.is_fresh(now, fallback.is_some()))
     {
         return Ok(entry.note);
     }
-    let (url, params) = match subject {
-        Subject::Artist(a) => (
-            "https://www.theaudiodb.com/api/v1/json/123/search.php",
-            vec![("s", a.as_str())],
-        ),
-        Subject::Album(a, t) => (
-            "https://www.theaudiodb.com/api/v1/json/123/searchalbum.php",
-            vec![("s", a.as_str()), ("a", t.as_str())],
-        ),
-    };
     let http = Http::new().map_err(|_| "Could not start TheAudioDB lookup")?;
-    let (status, data) = read_json(&http, stop, url, &params, &AUDIODB_PACING)?;
-    if status != 200 {
-        return Err("TheAudioDB could not complete this lookup.");
-    }
-    let note = note_from(&data, subject)?;
+    let note = lookup_note(subject, fallback.as_ref(), |query| {
+        if stop.is_cancelled() {
+            return Err("Lookup cancelled");
+        }
+        let (url, params) = match query {
+            Subject::Artist(a) => (
+                "https://www.theaudiodb.com/api/v1/json/123/search.php",
+                vec![("s", a.as_str())],
+            ),
+            Subject::Album(a, t) => (
+                "https://www.theaudiodb.com/api/v1/json/123/searchalbum.php",
+                vec![("s", a.as_str()), ("a", t.as_str())],
+            ),
+        };
+        let (status, data) = read_json(&http, stop, url, &params, &AUDIODB_PACING)?;
+        if status != 200 {
+            return Err("TheAudioDB could not complete this lookup.");
+        }
+        note_from(&data, query)
+    })?;
     if let Some(path) = path
         && let Ok(_lock) = CACHE_LOCK.lock()
         && !stop.is_cancelled()
@@ -345,6 +431,7 @@ fn background(stop: &CancellationToken, subject: &Subject) -> Lookup<Option<Note
             subject: subject.clone(),
             time: now,
             note: note.clone(),
+            remaster_checked: fallback.is_some(),
         });
         let excess = entries.len().saturating_sub(64);
         entries.drain(..excess);
@@ -591,9 +678,7 @@ impl Panel {
                     ui.spinner();
                 }
                 Some(Ok(None)) => {
-                    ui.label(
-                        "No English background text found for this exact match on TheAudioDB.",
-                    );
+                    ui.label("No matching English background text found on TheAudioDB.");
                 }
                 Some(Err(error)) => {
                     ui.label(*error);
@@ -625,6 +710,13 @@ impl Panel {
                                     .font(regular(Size::SMALL))
                                     .color(colors.muted),
                             );
+                            if let Some(title) = &note.matched_title {
+                                ui.label(
+                                    egui::RichText::new(format!("Album match: {title}"))
+                                        .font(regular(Size::SMALL))
+                                        .color(colors.muted),
+                                );
+                            }
                         });
                     });
                 }
@@ -727,6 +819,83 @@ mod tests {
                 .unwrap()
                 .is_none()
         );
+    }
+
+    #[test]
+    fn only_a_trailing_remaster_label_is_removed_from_an_album_title() {
+        for (title, expected) in [
+            (
+                "The Lexicon of Love (Digitally Remastered)",
+                Some("The Lexicon of Love"),
+            ),
+            ("Album [2009 Digital Remaster]", Some("Album")),
+            ("Album – Remastered, 2011", Some("Album")),
+            ("Album II - 2017 Remastered Version", Some("Album II")),
+            ("Album (Live) (2010 Remaster)", Some("Album (Live)")),
+            ("Album (Live Remastered)", None),
+            ("Album (Remastered Remix)", None),
+            ("Album (Deluxe Edition)", None),
+            ("Album (Remaster) II", None),
+            ("Remastered", None),
+            ("(2010 Remaster)", None),
+        ] {
+            assert_eq!(without_remaster(title), expected, "{title}");
+        }
+    }
+
+    #[test]
+    fn background_tries_the_original_title_first_and_falls_back_only_on_a_miss() {
+        let subject = Subject::Album("ABC".into(), "Album (Digitally Remastered)".into());
+        let fallback = remaster_fallback(&subject).unwrap();
+        let base_row = json!({"album":[
+            {"idAlbum":"1","strArtist":"Other artist","strAlbum":"Album","strDescriptionEN":"Other"},
+            {"idAlbum":"2","strArtist":"ABC","strAlbum":"Album II","strDescriptionEN":"Sequel"},
+            {"idAlbum":"3","strArtist":"ABC","strAlbum":"Album","strDescriptionEN":"Original"}
+        ]});
+        let full_row = json!({"album":[
+            {"idAlbum":"4","strArtist":"ABC","strAlbum":"Album (Digitally Remastered)","strDescriptionEN":"Remaster"}
+        ]});
+        let miss = json!({"album":null});
+        for (first_response, id, matched_title) in [(&full_row, 4, None), (&miss, 3, Some("Album"))]
+        {
+            let mut tried = Vec::new();
+            let note = lookup_note(&subject, Some(&fallback), |query| {
+                tried.push(query.clone());
+                let response = if query == &subject {
+                    first_response
+                } else {
+                    &base_row
+                };
+                note_from(response, query)
+            })
+            .unwrap()
+            .unwrap();
+            assert_eq!(note.id, id);
+            assert_eq!(note.matched_title.as_deref(), matched_title);
+            assert_eq!(tried.first(), Some(&subject));
+            assert_eq!(tried.get(1), matched_title.map(|_| &fallback));
+        }
+
+        let error = lookup_note(&subject, Some(&fallback), |query| {
+            assert_eq!(query, &subject);
+            Err("Provider unavailable")
+        });
+        assert!(matches!(error, Err("Provider unavailable")));
+    }
+
+    #[test]
+    fn older_remaster_misses_are_retried_without_expiring_other_cached_results() {
+        let mut entry: Entry = serde_json::from_value(json!({
+            "subject":{"Album":["ABC","Album (2010 Remaster)"]},
+            "time":1,
+            "note":null
+        }))
+        .unwrap();
+        assert!(!entry.is_fresh(2, true));
+        assert!(entry.is_fresh(2, false));
+        entry.remaster_checked = true;
+        assert!(entry.is_fresh(2, true));
+        assert!(!entry.is_fresh(86401, true));
     }
 
     #[test]

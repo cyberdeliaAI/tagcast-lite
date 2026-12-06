@@ -10,7 +10,7 @@ use eframe::egui::{
 };
 use tagcast_player::{
     APP_NAME, Failure,
-    account::Track,
+    account::{Playlist, Track, fold},
     audio::Phase,
     transport::{Quality, Route},
 };
@@ -80,8 +80,8 @@ impl Default for ColumnPrefs {
 const MIN_SHARE: f32 = 0.6;
 /// The star and ⋯ buttons of a song row.
 const ACTIONS: f32 = 52.0;
-/// Below this list width the row actions float over the text.
-const FLOATING_ACTIONS: f32 = 640.0;
+/// Narrow lists float row actions over the text and Songs leaves out Year.
+const NARROW_LIST: f32 = 640.0;
 
 enum RowEvent {
     Play(usize),
@@ -136,9 +136,9 @@ impl Columns {
         let artist_on = style.artist && prefs.artist;
         let album_on = style.album && prefs.album;
         let added_on = style.added && prefs.added;
-        let year_on = style.year && prefs.year && (!added_on || width >= 460.0);
+        let floating = width < NARROW_LIST;
+        let year_on = style.year && prefs.year && (!style.added || !floating);
         let [title_share, artist_share, album_share] = prefs.widths.map(|w| w.max(MIN_SHARE));
-        let floating = width < FLOATING_ACTIONS;
         let fixed = 40.0
             + if floating { 0.0 } else { ACTIONS }
             + 56.0
@@ -833,6 +833,7 @@ struct ListContext<'a> {
     now: (Option<u64>, bool),
     selected: Option<u64>,
     filter: Option<&'a SongFilter>,
+    reset_scroll: bool,
     /// Search results: rows from here on matched only through the album artist.
     via_from: Option<usize>,
 }
@@ -917,7 +918,7 @@ fn library_list(
         grid_scroll(
             ui,
             salt,
-            sorted.is_some() || list.filter.is_some_and(|f| f.reset_scroll),
+            sorted.is_some() || list.reset_scroll || list.filter.is_some_and(|f| f.reset_scroll),
         )
         .auto_shrink([false, false])
         .show_rows(ui, ROW, total, |ui, range| {
@@ -2006,8 +2007,12 @@ fn artist_pill(ui: &mut Ui, catalog: &Catalog, art: &mut Artwork, artist: &Artis
 fn playlist_row(ui: &mut Ui, catalog: &Catalog, art: &mut Artwork, index: usize) -> bool {
     let playlist = &catalog.library.playlists[index];
     let songs = count(playlist.tracks.len(), "song", "songs");
-    nav_item_with(ui, 34.0, &playlist.title, None, false, |ui, rect| {
-        playlist_thumb(ui, rect, playlist, art, catalog)
+    nav_item_with(ui, 34.0, &playlist.title, None, false, |ui, lead| {
+        let rect = Rect::from_min_size(
+            pos2(lead.left() - 2.0, lead.center().y - 12.0),
+            Vec2::splat(24.0),
+        );
+        playlist_thumb(ui, rect, playlist, art, catalog);
     })
     .on_hover_text(format!("{} · {songs}", playlist.title))
     .clicked()
@@ -2665,34 +2670,12 @@ impl App {
             };
         let bottom = ui.max_rect().bottom();
         let room = (bottom - footer_height - ui.cursor().top() - 6.0).max(0.0);
-        // Listen and Library stay put while the playlists scroll, unless the
-        // window is too short to leave the playlists some room.
-        let step = 32.0 + ui.spacing().item_spacing.y;
-        let groups = 7.0 * step + 3.0 * SECTION_LABEL + 2.0 * GROUP_GAP;
-        if room - groups >= 3.0 * step {
-            self.nav_groups(ui, actions);
-            ui.add_space(GROUP_GAP);
-            section_label(ui, "PLAYLISTS");
-            let height = (bottom - footer_height - ui.cursor().top() - 6.0).max(0.0);
-            egui::ScrollArea::vertical()
-                .id_salt("playlist-navigation")
-                .auto_shrink([false, false])
-                .max_height(height)
-                .min_scrolled_height(height)
-                .show(ui, |ui| self.playlist_nav(ui, actions));
-        } else {
-            egui::ScrollArea::vertical()
-                .id_salt("library-navigation")
-                .auto_shrink([false, false])
-                .max_height(room)
-                .min_scrolled_height(room)
-                .show(ui, |ui| {
-                    self.nav_groups(ui, actions);
-                    ui.add_space(GROUP_GAP);
-                    section_label(ui, "PLAYLISTS");
-                    self.playlist_nav(ui, actions);
-                });
-        }
+        egui::ScrollArea::vertical()
+            .id_salt("library-navigation")
+            .auto_shrink([false, false])
+            .max_height(room)
+            .min_scrolled_height(room)
+            .show(ui, |ui| self.nav_groups(ui, actions));
         let max = ui.max_rect();
         let footer = Rect::from_min_max(
             pos2(max.left(), bottom - footer_height),
@@ -2837,8 +2820,17 @@ impl App {
                 None,
             ),
             (Icon::Grid, "Browse", Page::Browse, None),
+            (
+                Icon::Playlist,
+                "Playlists",
+                Page::Playlists,
+                catalog.map(|c| c.playlist_count),
+            ),
         ];
-        for (title, items) in [("LISTEN", listen), ("LIBRARY", library)] {
+        for (title, items) in [
+            ("LISTEN", listen.as_slice()),
+            ("LIBRARY", library.as_slice()),
+        ] {
             if title == "LIBRARY" {
                 ui.add_space(GROUP_GAP);
             }
@@ -2867,46 +2859,18 @@ impl App {
                     actions.push(Action::ToggleNowPlaying);
                 }
             }
-            for (icon, label, target, n) in items {
+            for (icon, label, target, n) in items.iter().cloned() {
                 let selected = *page == target
                     || matches!(
                         (page, &target),
                         (Page::Album(_), Page::Albums)
+                            | (Page::Playlist(_), Page::Playlists)
                             | (Page::BrowseAlbums(_), Page::Browse)
                             | (Page::Artists(_) | Page::Artist(..), Page::Artists(_))
                     );
                 if nav_item(ui, Some(icon), label, n, selected && !self.now_open).clicked() {
                     actions.push(Action::Show(target));
                 }
-            }
-        }
-    }
-
-    fn playlist_nav(&mut self, ui: &mut Ui, actions: &mut Vec<Action>) {
-        let colors = theme::colors(ui.ctx());
-        let Some(catalog) = self.catalog.as_ref() else {
-            return;
-        };
-        if catalog.library.playlists.is_empty() {
-            ui.horizontal(|ui| {
-                ui.add_space(10.0);
-                ui.label(
-                    RichText::new("No playlists")
-                        .font(regular(Size::SMALL))
-                        .color(colors.faint),
-                );
-            });
-            return;
-        }
-        ui.spacing_mut().item_spacing.y = 1.0;
-        for (index, playlist) in catalog.library.playlists.iter().enumerate() {
-            let selected = self.page == Page::Playlist(index) && !self.now_open;
-            let art = &mut self.art;
-            let response = nav_item_with(ui, 34.0, &playlist.title, None, selected, |ui, rect| {
-                playlist_thumb(ui, rect, playlist, art, catalog)
-            });
-            if response.on_hover_text(&playlist.title).clicked() {
-                actions.push(Action::Show(Page::Playlist(index)));
             }
         }
     }
@@ -3179,6 +3143,9 @@ impl App {
                 ui.add_space(4.0);
             } else if matches!(self.page, Page::Album(_)) && ui.link("‹  Albums").clicked() {
                 actions.push(Action::Show(Page::Albums));
+            } else if matches!(self.page, Page::Playlist(_)) && ui.link("‹  Playlists").clicked()
+            {
+                actions.push(Action::Show(Page::Playlists));
             }
         }
         match self.page.clone() {
@@ -3196,6 +3163,7 @@ impl App {
             Page::Artist(role, key) => {
                 ui.push_id((role, &key), |ui| self.artist_page(ui, role, &key, actions));
             }
+            Page::Playlists => self.playlists_page(ui, actions),
             Page::Playlist(index) => self.playlist_page(ui, index, actions),
             Page::Queue => self.queue_page(ui, actions),
             Page::Search => self.search_page(ui, actions),
@@ -3216,6 +3184,7 @@ impl App {
                 .artist_by_key(key, *role)
                 .map_or("Artist", |a| &a.name)
                 .into(),
+            Page::Playlists => "Playlists".into(),
             Page::Playlist(i) => catalog
                 .library
                 .playlists
@@ -3876,6 +3845,7 @@ impl App {
                     now,
                     selected: self.selected,
                     filter: None,
+                    reset_scroll: false,
                     via_from: None,
                 },
                 &rows,
@@ -3893,15 +3863,35 @@ impl App {
         let now = self.now();
         let selected = self.selected;
         let catalog = self.catalog.as_mut().unwrap();
-        let order = catalog.song_order(sort, descending);
+        let (order, seconds) = catalog.filtered_song_order(sort, descending, &self.songs_query);
         let subtitle = format!(
             "{} · {}",
             count(order.len(), "song", "songs"),
-            format_length(catalog.total_seconds)
+            format_length(seconds)
         );
         page_header(ui, "Songs", &subtitle, |ui| {
             play_buttons_reversed(ui, &order, actions)
         });
+        let search = theme::search_field(
+            ui,
+            &mut self.songs_query,
+            "Search songs by title, artist or album",
+            "songs-query",
+            ui.available_width().min(480.0),
+        );
+        let order = if search.changed() {
+            ui.ctx().request_repaint();
+            catalog
+                .filtered_song_order(sort, descending, &self.songs_query)
+                .0
+        } else {
+            order
+        };
+        ui.add_space(8.0);
+        if order.is_empty() && !self.songs_query.trim().is_empty() {
+            centered_message(ui, false, "No songs match your search", "");
+            return;
+        }
         let mut events = Vec::new();
         let style = ListStyle {
             number: Number::Cover,
@@ -3911,7 +3901,6 @@ impl App {
             added: true,
             removable: false,
         };
-        let catalog = self.catalog.as_ref().unwrap();
         if let Some(key) = library_list(
             ui,
             "songs",
@@ -3923,6 +3912,7 @@ impl App {
                 now,
                 selected,
                 filter: None,
+                reset_scroll: search.changed(),
                 via_from: None,
             },
             &order,
@@ -4481,6 +4471,7 @@ impl App {
                             now,
                             selected,
                             filter: None,
+                            reset_scroll: false,
                             via_from: None,
                         },
                         rows,
@@ -4657,6 +4648,7 @@ impl App {
                     now,
                     selected: self.selected,
                     filter: Some(&self.song_filter),
+                    reset_scroll: false,
                     via_from: None,
                 },
                 rows,
@@ -4707,6 +4699,87 @@ impl App {
             tile_context,
             actions,
         );
+    }
+
+    fn playlists_page(&mut self, ui: &mut Ui, actions: &mut Vec<Action>) {
+        let catalog = self.catalog.as_mut().unwrap();
+        let subtitle = count(catalog.playlist_count, "playlist", "playlists");
+        page_header(ui, "Playlists", &subtitle, |_| ());
+        if catalog.library.playlists.is_empty() {
+            centered_message(ui, false, "No playlists in your library", "");
+            return;
+        }
+
+        let old_view = self.playlists_list_view;
+        let mut query_changed = false;
+        ui.horizontal_wrapped(|ui| {
+            let width = ui.available_width();
+            query_changed = theme::search_field(
+                ui,
+                &mut self.playlists_query,
+                "Search playlists",
+                "playlists-query",
+                (width - 144.0).clamp(120.0, 480.0),
+            )
+            .changed();
+            theme::segmented(
+                ui,
+                "playlists-view",
+                &mut self.playlists_list_view,
+                &[(false, "Grid"), (true, "List")],
+            );
+        });
+        let query = fold(&self.playlists_query);
+        let words: Vec<_> = query.split_whitespace().collect();
+        let matches: Vec<_> = catalog
+            .library
+            .playlists
+            .iter()
+            .enumerate()
+            .filter_map(|(index, playlist)| {
+                if words.is_empty() {
+                    return Some(index);
+                }
+                let title = fold(&playlist.title);
+                words
+                    .iter()
+                    .all(|word| title.contains(word))
+                    .then_some(index)
+            })
+            .collect();
+        ui.add_space(12.0);
+        if matches.is_empty() {
+            centered_message(ui, false, "No playlists match your search", "");
+            return;
+        }
+
+        let list = self.playlists_list_view;
+        let gap = 12.0;
+        let width = (ui.available_width() - gap).max(1.0);
+        let grid = grid::Metrics::fill(width, if list { width } else { 255.0 }, width, gap, 0.0);
+        let reset = query_changed || old_view != list;
+        let art = &mut self.art;
+        ui.scope(|ui| {
+            ui.spacing_mut().item_spacing = vec2(gap, gap);
+            grid_scroll(ui, "playlists-overview", reset).show_rows(
+                ui,
+                76.0,
+                matches.len().div_ceil(grid.columns),
+                |ui, range| {
+                    for row in range {
+                        let start = row * grid.columns;
+                        let end = (start + grid.columns).min(matches.len());
+                        ui.horizontal(|ui| {
+                            for &index in &matches[start..end] {
+                                if playlist_card(ui, catalog, art, index, grid.tile) {
+                                    actions.push(Action::Go(Page::Playlist(index)));
+                                }
+                            }
+                        });
+                    }
+                },
+            );
+        });
     }
 
     fn playlist_page(&mut self, ui: &mut Ui, index: usize, actions: &mut Vec<Action>) {
@@ -4797,6 +4870,7 @@ impl App {
                     now,
                     selected,
                     filter: Some(&self.song_filter),
+                    reset_scroll: false,
                     via_from: None,
                 },
                 rows,
@@ -5052,6 +5126,7 @@ impl App {
                                     now,
                                     selected,
                                     filter: None,
+                                    reset_scroll: false,
                                     via_from: Some(results.via_album_artist),
                                 };
                                 let prefs = ColumnPrefs {
@@ -5227,6 +5302,7 @@ impl App {
                         now,
                         selected,
                         filter: None,
+                        reset_scroll: false,
                         via_from: Some(results.via_album_artist),
                     },
                     &results.tracks[..shown],
@@ -6048,8 +6124,6 @@ fn eyebrow(ui: &mut Ui, text: &str) {
     );
 }
 
-/// The height `section_label` takes, for planning the sidebar.
-const SECTION_LABEL: f32 = 24.0;
 /// The space between sidebar groups.
 const GROUP_GAP: f32 = 12.0;
 
@@ -6166,23 +6240,95 @@ const PLAYLIST_COLOURS: [Color32; 8] = [
     Color32::from_rgb(201, 80, 138),
 ];
 
-/// The 24 point tile before a playlist's name: its artwork, or a colour.
-fn playlist_thumb(
-    ui: &Ui,
-    lead: Rect,
-    playlist: &tagcast_player::account::Playlist,
+/// An overview card. Album collages are still only loaded inside a playlist.
+fn playlist_card(
+    ui: &mut Ui,
+    catalog: &mut Catalog,
     art: &mut Artwork,
-    catalog: &Catalog,
-) {
-    let rect = Rect::from_min_size(
-        pos2(lead.left() - 2.0, lead.center().y - 12.0),
-        Vec2::splat(24.0),
+    index: usize,
+    width: f32,
+) -> bool {
+    let (rect, _) = ui.allocate_exact_size(vec2(width, 76.0), Sense::hover());
+    if !ui.is_rect_visible(rect) {
+        return false;
+    }
+    let id = catalog.library.playlists[index].id;
+    let response = ui.interact(rect, Id::unique(("playlist-card", id)), Sense::click());
+    let subtitle = if catalog.library.playlists[index].folder {
+        "Playlist folder".to_owned()
+    } else {
+        let (songs, seconds) = catalog.playlist_stats(index);
+        format!(
+            "{} · {}",
+            count(songs, "song", "songs"),
+            format_length(seconds)
+        )
+    };
+    let playlist = &catalog.library.playlists[index];
+    let colors = theme::colors(ui.ctx());
+    let painter = ui.painter();
+    let radius = CornerRadius::same(9);
+    let fill = if response.hovered() {
+        colors.surface_hi
+    } else {
+        colors.surface
+    };
+    painter.rect(
+        rect,
+        radius,
+        fill,
+        Stroke::new(1.0, colors.line),
+        egui::StrokeKind::Inside,
     );
+    let cover = Rect::from_min_size(rect.min + vec2(10.0, 10.0), Vec2::splat(56.0));
+    playlist_thumb(ui, cover, playlist, art, catalog);
+
+    let left = cover.right() + 12.0;
+    let room = (rect.right() - left - 12.0).max(0.0);
+    let mut title = egui::text::LayoutJob::simple(
+        playlist.title.clone(),
+        strong(Size::BODY),
+        colors.text,
+        room,
+    );
+    title.wrap.max_rows = 2;
+    let title = painter.layout_job(title);
+    let subtitle_font = regular(Size::SMALL);
+    let subtitle_height = ui.fonts_mut(|fonts| fonts.row_height(&subtitle_font));
+    let top = rect.center().y - (title.size().y + 3.0 + subtitle_height) / 2.0;
+    let subtitle_top = top + title.size().y + 3.0;
+    painter.galley(pos2(left, top), title, colors.text);
+    clipped(
+        painter,
+        pos2(left, subtitle_top),
+        &subtitle,
+        subtitle_font,
+        colors.muted,
+        room,
+    );
+    response.widget_info(|| {
+        egui::WidgetInfo::labeled(
+            egui::Role::Button,
+            true,
+            format!("{} · {subtitle}", playlist.title),
+        )
+    });
+    theme::follow_focus(&response);
+    theme::focus_ring(ui, &response, rect, radius);
+    response
+        .on_hover_text(&playlist.title)
+        .on_hover_cursor(CursorIcon::PointingHand)
+        .clicked()
+}
+
+/// A playlist's artwork, folder icon or fallback colour.
+fn playlist_thumb(ui: &Ui, rect: Rect, playlist: &Playlist, art: &mut Artwork, catalog: &Catalog) {
     let colors = theme::colors(ui.ctx());
     let painter = ui.painter();
     if playlist.folder {
         painter.rect_filled(rect, CornerRadius::same(5), colors.surface_hi);
-        paint_icon(painter, rect.shrink(5.0), Icon::Folder, colors.muted);
+        let icon = Rect::from_center_size(rect.center(), Vec2::splat(rect.width() * 0.58));
+        paint_icon(painter, icon, Icon::Folder, colors.muted);
         return;
     }
     if playlist.artwork != 0
@@ -6553,6 +6699,43 @@ mod header_tests {
             frame(vec![button(false)]);
             assert_eq!(clicked, enabled);
         }
+    }
+
+    #[test]
+    fn songs_drop_year_on_narrow_lists_without_changing_column_preferences() {
+        let songs = ListStyle {
+            number: Number::Cover,
+            artist: true,
+            album: true,
+            year: true,
+            added: true,
+            removable: false,
+        };
+        let mut prefs = ColumnPrefs::default();
+        let narrow = Columns::new(0.0, NARROW_LIST - 1.0, songs, &prefs);
+        let wide = Columns::new(0.0, NARROW_LIST, songs, &prefs);
+        assert!(narrow.year.is_none());
+        assert!(narrow.added.is_some());
+        assert!(wide.year.is_some());
+
+        prefs.added = false;
+        assert!(
+            Columns::new(0.0, NARROW_LIST - 1.0, songs, &prefs)
+                .year
+                .is_none()
+        );
+        prefs.year = false;
+        assert!(Columns::new(0.0, NARROW_LIST, songs, &prefs).year.is_none());
+
+        let playlist = ListStyle {
+            added: false,
+            ..songs
+        };
+        assert!(
+            Columns::new(0.0, NARROW_LIST - 1.0, playlist, &ColumnPrefs::default())
+                .year
+                .is_some()
+        );
     }
 
     #[test]

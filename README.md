@@ -108,19 +108,19 @@ locally saved favourites, queue and listening history.
   albums (newest uploads first, with their upload date) and random picks from your library,
   as many as fit the window. **Show all** opens your listening history or Albums sorted by
   upload date; **Shuffle again** picks other albums. Right-click an album for the queue commands.
-- **Sidebar:** Listen (Home, Now playing, Favourites, Recently played, Browse) sits above Library
-  (Songs, Albums, Artists). Both stay in place while the playlists scroll. Drag the sidebar's edge to make room for
-  long playlist names, or hide it with the sidebar button at its top (⌥⌘S). Browse by genre, tag or year. Search finds artists, albums, songs and
-  playlists as you type; ⌘K jumps to it.
+- **Sidebar:** Listen (Home, Now playing, Favourites, Recently played, Browse, Playlists)
+  sits above Library (Songs, Albums, Artists). Drag the sidebar's edge to resize it,
+  or hide it with the sidebar button at its top (⌥⌘S). Browse by genre, tag or year.
+  Search finds artists, albums, songs and playlists as you type; ⌘K jumps to it.
 - **Search:** the All tab shows the top result, the best four songs, the
   artists with their roles, a row of albums and matching playlists; Show all
   opens the matching tab. Songs whose title or artist match come first; songs
   found only through their album artist come last and say so. The Songs tab
   draws more songs as you scroll.
-- **Playlists:** the iBroadcast description appears beneath the playlist title when available.
-  Opening a playlist loads its custom iBroadcast cover. If the cover is missing or unavailable,
-  Lite shows up to four different album covers in track order. In the sidebar a playlist shows
-  its custom cover or a colour of its own. Use the playlist search field to filter by song title,
+- **Playlists:** search playlists by name and view them in a grid or a list. The overview
+  shows custom covers, song counts and durations. Open a playlist to see its iBroadcast
+  description when available. If it has no usable custom cover, Lite shows up to four
+  different album covers in track order. The search inside a playlist filters by song title,
   artist or album. Playing a match starts at that occurrence in the original playlist.
 - **Artists:** everyone credited on a song. Turn on **Only album artists** to list album
   credits instead. Search the artist grid, click Name again to reverse the order or
@@ -152,13 +152,16 @@ locally saved favourites, queue and listening history.
 - **Browse:** Genres, Tags and Years have searchable cards with album and
   track counts. Years sorted by year fall into decades, and each year has a
   bar for its number of albums. Open a card to browse or play the matching albums.
-- **Songs:** double-click to play from that song. Hover a song for its play
+- **Songs:** filter by title, artist or album. Play, Shuffle and queue commands use the
+  filtered list while a search is active. Double-click to play from that song.
+  Hover a song for its play
   button, a star for Favourites and ⋯ for Play next, Add to queue, Go to album
   and Go to artist; right-click gives the same menu. Edition notes such as
   "(2010 Remaster)" are dimmed. Click a column header in Songs to sort, drag the
   edge between two columns to resize them, and right-click the header to show
-  or hide Artist, Album, Year and Date Added. **Date Added** uses iBroadcast’s song
-  upload date, starts with the newest uploads and keeps unknown dates at the bottom.
+  or hide Artist, Album, Year and Date Added. Songs hides Year when the table is narrow
+  and restores the column as space allows. **Date Added** uses iBroadcast’s song upload
+  date, starts with the newest uploads and keeps unknown dates at the bottom.
 - **Play and Shuffle** on an album, artist or playlist page replace the queue.
   The ⋯ button next to them adds everything to the queue instead.
 - **Now-playing bar:** shuffle, previous, play/pause, next and repeat (off,
@@ -217,8 +220,9 @@ Removing the key hides that source again.
 For biographies and album notes, enable **Background from TheAudioDB** in
 **Settings → Discovery**. Open the **About** tab on an artist page or **About this
 album** beneath the album details. Lite looks up the artist name and, for an album,
-the title. It shows English text with a source link when it finds one exact match.
-Successful lookups are cached locally for 30 days and missing entries for one day.
+the full title. If there is no English album description, Lite can try once more
+without a recognised remaster suffix, still requiring a single artist and title
+match. Successful lookups are cached locally for 30 days and missing entries for one day.
 
 Choose **Appearance** to switch between Dark, Light and System and pick a colour
 theme from the preview tiles. Every theme has a light and a dark version; Mode
@@ -309,7 +313,7 @@ credentials or audio. Lyrics found, and songs without lyrics, are kept in the
 `lyrics` folder of the app's data folder, so each song is looked up once; a
 song without lyrics is tried again after a week. Lyrics are shown only and
 never written to iBroadcast. Synced lyrics follow the music. Click a line to
-play from there. Use the **Full-screen lyrics** button in the lyrics panel
+play from there. Use **Expand lyrics** in the lyrics panel
 to give the lyrics the whole screen. **Esc** returns to Now playing at the
 current playback position.
 

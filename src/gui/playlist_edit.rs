@@ -160,7 +160,8 @@ impl Panel {
                     }
                     Work::Idle => {
                         ui.label(
-                            "To add songs to playlists, approve library write access in iBroadcast.                              Lite uses it only to add songs during this session.",
+                            "To add songs to playlists, approve library write access in iBroadcast. \
+                             Lite uses it only to add songs during this session.",
                         );
                         if theme::pill(ui, None, "Enable playlist editing", true).clicked() {
                             actions.push(Action::PlaylistEdit(Intent::Authorize));

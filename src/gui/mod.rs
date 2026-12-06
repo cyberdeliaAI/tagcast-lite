@@ -443,6 +443,7 @@ pub enum Page {
     Artists(ArtistRole),
     Album(u64),
     Artist(ArtistRole, String),
+    Playlists,
     Playlist(usize),
     Queue,
     Search,
@@ -670,6 +671,9 @@ pub struct App {
     artist_browsers: [ArtistBrowser; 2],
     discovery: discovery::Panel,
     song_filter: views::SongFilter,
+    songs_query: String,
+    playlists_query: String,
+    playlists_list_view: bool,
     collection_rows: Option<(Collection, Arc<Vec<usize>>)>,
     /// The random albums on Home, kept until Shuffle again or a new library.
     home_picks: Option<Vec<usize>>,
@@ -772,6 +776,9 @@ impl App {
             artist_browsers: Default::default(),
             discovery: Default::default(),
             song_filter: Default::default(),
+            songs_query: String::new(),
+            playlists_query: String::new(),
+            playlists_list_view: false,
             collection_rows: None,
             home_picks: None,
             ending_handled: false,
@@ -950,6 +957,8 @@ impl App {
         self.now.queue_scroll.resume();
         self.ordered_album = false;
         self.song_filter = Default::default();
+        self.songs_query.clear();
+        self.playlists_query.clear();
         self.discovery.reset();
         self.catalog = None;
         self.source = None;
@@ -1112,7 +1121,11 @@ impl App {
             _ => true,
         };
         if !valid {
-            self.page = Page::Home;
+            self.page = if matches!(self.page, Page::Playlist(_)) {
+                Page::Playlists
+            } else {
+                Page::Home
+            };
         }
         self.history.clear();
         self.forward.clear();

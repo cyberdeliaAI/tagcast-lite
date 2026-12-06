@@ -34,7 +34,7 @@ fn run() -> Result<(), Box<dyn Error>> {
         match arg.as_str() {
             "-h" | "--help" => {
                 println!(
-                    "{APP_NAME}: a lightweight, read-only iBroadcast desktop player\n\nUsage: tagcast-player [--client-id ID] [--logout]\n\nOn first launch, sign in with the device code shown in the window.\n--logout removes this player's stored sign-in and library snapshot."
+                    "{APP_NAME}: a lightweight desktop player for iBroadcast\n\nUsage: tagcast-player [--client-id ID] [--logout]\n\nOn first launch, sign in with the device code shown in the window.\n--logout removes this player's stored sign-in and library snapshot."
                 );
                 return Ok(());
             }

@@ -574,6 +574,7 @@ impl App {
             let more = theme::icon_button(ui, Icon::More, theme::PILL_HEIGHT, colors.text, "More");
             egui::Popup::menu(&more).show(|ui| {
                 ui.set_min_width(170.0);
+                ui.spacing_mut().button_padding = vec2(10.0, 5.0);
                 if matches!(self.source, Some(super::Source::Account(_)))
                     && catalog.is_some_and(|c| {
                         !c.library.owner.is_empty() && c.track_index(track.id).is_some()
@@ -668,14 +669,9 @@ impl App {
                     .color(colors.muted),
             );
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if theme::icon_button(
-                    ui,
-                    Icon::Fullscreen,
-                    26.0,
-                    colors.muted,
-                    "Full-screen lyrics",
-                )
-                .clicked()
+                if theme::pill(ui, None, "Expand lyrics", false)
+                    .on_hover_text("Open lyrics in full screen")
+                    .clicked()
                 {
                     actions.push(Action::ToggleLyricsFocus);
                 }
