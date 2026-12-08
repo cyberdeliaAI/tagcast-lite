@@ -24,6 +24,7 @@ use super::{
         Catalog, DiscSection, GroupSummary, SongSort, count, format_length, format_time,
     },
     grid::{self, CoverSize},
+    playlist_edit::{ADD_TO_PLAYLIST, Selection},
     quality_label,
     theme::{self, Icon, Size, clipped, paint_icon, regular, strong},
 };
@@ -87,6 +88,7 @@ enum RowEvent {
     Play(usize),
     Next(usize),
     Enqueue(usize),
+    AddToPlaylist(u64),
     Album(usize),
     Artist(usize),
     Remove(usize),
@@ -208,6 +210,7 @@ struct RowState {
     playing: bool,
     selected: bool,
     dim: bool,
+    playlist_action: bool,
     favourite: Favourite,
     /// For `Number::Cover`: the cover, once it has loaded.
     cover: Option<egui::TextureId>,
@@ -371,7 +374,7 @@ fn row_menu(
     row: usize,
     track: &Track,
     style: ListStyle,
-    favourite: Favourite,
+    state: &RowState,
     album: bool,
     events: &mut Vec<RowEvent>,
 ) {
@@ -388,8 +391,12 @@ fn row_menu(
         events.push(RowEvent::Enqueue(row));
         ui.close();
     }
+    if state.playlist_action && ui.button(ADD_TO_PLAYLIST).clicked() {
+        events.push(RowEvent::AddToPlaylist(track.id));
+        ui.close();
+    }
     ui.separator();
-    match favourite {
+    match state.favourite {
         Favourite::Remote => {
             ui.add_enabled(false, egui::Button::new("Favourite in iBroadcast"));
         }
@@ -677,17 +684,9 @@ fn track_row(
     if hovered {
         let mut child = ui.new_child(UiBuilder::new().max_rect(more_rect));
         let more = theme::icon_button(&mut child, Icon::More, 24.0, colors.muted, "More");
-        egui::Popup::menu(&more).id(more_id).show(|ui| {
-            row_menu(
-                ui,
-                row,
-                track,
-                style,
-                state.favourite,
-                album_name.is_some(),
-                events,
-            )
-        });
+        egui::Popup::menu(&more)
+            .id(more_id)
+            .show(|ui| row_menu(ui, row, track, style, &state, album_name.is_some(), events));
     }
 
     let time = if track.seconds > 0.0 {
@@ -725,17 +724,8 @@ fn track_row(
     } else if response.clicked() {
         events.push(RowEvent::Select(track.id));
     }
-    response.context_menu(|ui| {
-        row_menu(
-            ui,
-            row,
-            track,
-            style,
-            state.favourite,
-            album_name.is_some(),
-            events,
-        )
-    });
+    response
+        .context_menu(|ui| row_menu(ui, row, track, style, &state, album_name.is_some(), events));
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -831,6 +821,7 @@ struct ListContext<'a> {
     /// Songs starred on this computer.
     local: &'a [u64],
     now: (Option<u64>, bool),
+    playlist_actions: bool,
     selected: Option<u64>,
     filter: Option<&'a SongFilter>,
     reset_scroll: bool,
@@ -878,6 +869,7 @@ fn list_entry(
         playing: list.now.1,
         selected: list.selected == Some(track.id),
         dim: false,
+        playlist_action: list.playlist_actions,
         favourite: favourite_of(catalog, list.local, track.id),
         cover,
         via: list.via_from.is_some_and(|from| row >= from),
@@ -1011,6 +1003,9 @@ fn row_actions(
                     )));
                 }
             }
+            RowEvent::AddToPlaylist(id) => {
+                actions.push(Action::OpenPlaylistEdit(Selection::Song(id)))
+            }
             RowEvent::Remove(_) => {}
             RowEvent::Select(id) => *app_selected = Some(id),
             RowEvent::Star(id) => actions.push(Action::ToggleFavouriteTrack(id)),
@@ -1024,6 +1019,7 @@ enum TileEvent {
     Open(usize),
     Play(usize, bool),
     Enqueue(usize, bool),
+    AddToPlaylist(usize),
     Artist(usize),
     /// Star or unstar this album on this computer.
     Favourite(usize),
@@ -1034,6 +1030,7 @@ enum TileEvent {
 struct TileContext<'a> {
     /// The album of the song that is playing.
     playing_album: Option<u64>,
+    playlist_actions: bool,
     /// Albums starred on this computer.
     favourites: &'a [u64],
 }
@@ -1047,7 +1044,13 @@ fn album_saved(catalog: &Catalog, favourites: &[u64], album_index: usize) -> boo
 }
 
 /// The menu for an album tile, from right-click or its ⋯ button.
-fn tile_menu(ui: &mut Ui, album_index: usize, saved: bool, events: &mut Vec<TileEvent>) {
+fn tile_menu(
+    ui: &mut Ui,
+    album_index: usize,
+    saved: bool,
+    playlist_action: bool,
+    events: &mut Vec<TileEvent>,
+) {
     ui.set_min_width(190.0);
     if ui.button("Play").clicked() {
         events.push(TileEvent::Play(album_index, false));
@@ -1063,6 +1066,10 @@ fn tile_menu(ui: &mut Ui, album_index: usize, saved: bool, events: &mut Vec<Tile
     }
     if ui.button("Add to queue").clicked() {
         events.push(TileEvent::Enqueue(album_index, false));
+        ui.close();
+    }
+    if playlist_action && ui.button(ADD_TO_PLAYLIST).clicked() {
+        events.push(TileEvent::AddToPlaylist(album_index));
         ui.close();
     }
     ui.separator();
@@ -1253,7 +1260,7 @@ fn album_tile(
         let before = events.len();
         egui::Popup::menu(&more).id(menu_id).show(|ui| {
             let saved = album_saved(catalog, context.favourites, album_index);
-            tile_menu(ui, album_index, saved, events)
+            tile_menu(ui, album_index, saved, context.playlist_actions, events)
         });
         // Closing the menu from the keyboard clears focus: Escape, or Enter
         // or Space on an item. Hand it back to the button, so keyboard users
@@ -1281,7 +1288,7 @@ fn album_tile(
         .on_hover_cursor(CursorIcon::PointingHand)
         .context_menu(|ui| {
             let saved = album_saved(catalog, context.favourites, album_index);
-            tile_menu(ui, album_index, saved, events)
+            tile_menu(ui, album_index, saved, context.playlist_actions, events)
         });
 }
 
@@ -1533,6 +1540,9 @@ fn tile_actions(catalog: &Catalog, events: Vec<TileEvent>, actions: &mut Vec<Act
                 tracks: catalog.albums[album].tracks.clone(),
                 next,
             }),
+            TileEvent::AddToPlaylist(album) => actions.push(Action::OpenPlaylistEdit(
+                Selection::Album(catalog.albums[album].id),
+            )),
             TileEvent::Artist(album) => {
                 if let Some(artist) =
                     catalog.artist_by_name(&catalog.albums[album].artist, ArtistRole::Album)
@@ -2200,7 +2210,11 @@ fn collection_header(
 
 enum CollectionOptions<'a> {
     Plain,
-    Favourite(bool, u64),
+    Album {
+        saved: bool,
+        id: u64,
+        playlist_action: bool,
+    },
     Artist(&'a Catalog, &'a catalog::ArtistCredits),
 }
 
@@ -2243,7 +2257,7 @@ fn collection_buttons(
         {
             actions.push(album_play(catalog, credits, true));
         }
-        if let CollectionOptions::Favourite(saved, album) = options {
+        if let CollectionOptions::Album { saved, id, .. } = options {
             let (color, tip) = if saved {
                 (
                     colors.accent_text,
@@ -2257,7 +2271,7 @@ fn collection_buttons(
                 egui::WidgetInfo::selected(egui::Role::Button, true, saved, "Favourite")
             });
             if star.clicked() {
-                actions.push(Action::ToggleFavourite(album));
+                actions.push(Action::ToggleFavourite(id));
             }
         }
         let more = theme::icon_button(ui, Icon::More, theme::PILL_HEIGHT, colors.muted, "More");
@@ -2274,6 +2288,16 @@ fn collection_buttons(
                 ui.separator();
             }
             queue_commands(ui, tracks, actions);
+            if let CollectionOptions::Album {
+                id,
+                playlist_action: true,
+                ..
+            } = options
+                && ui.button(ADD_TO_PLAYLIST).clicked()
+            {
+                actions.push(Action::OpenPlaylistEdit(Selection::Album(id)));
+                ui.close();
+            }
         });
     });
 }
@@ -3838,6 +3862,7 @@ impl App {
                 ui,
                 "collection",
                 ListContext {
+                    playlist_actions: false,
                     catalog,
                     art: &mut self.art,
                     prefs: &mut self.settings.columns,
@@ -3862,6 +3887,7 @@ impl App {
         let (sort, descending) = self.song_sort;
         let now = self.now();
         let selected = self.selected;
+        let playlist_actions = self.playlist_action_available();
         let catalog = self.catalog.as_mut().unwrap();
         let (order, seconds) = catalog.filtered_song_order(sort, descending, &self.songs_query);
         let subtitle = format!(
@@ -3905,6 +3931,7 @@ impl App {
             ui,
             "songs",
             ListContext {
+                playlist_actions,
                 catalog,
                 art: &mut self.art,
                 prefs: &mut self.settings.columns,
@@ -3938,6 +3965,7 @@ impl App {
     fn home_page(&mut self, ui: &mut Ui, actions: &mut Vec<Action>) {
         let context = TileContext {
             playing_album: self.playing_album(),
+            playlist_actions: self.playlist_action_available(),
             favourites: &self.listening.albums,
         };
         let size = self.settings.cover_size;
@@ -4048,6 +4076,7 @@ impl App {
         let colors = theme::colors(ui.ctx());
         let tile_context = TileContext {
             playing_album: self.playing_album(),
+            playlist_actions: self.playlist_action_available(),
             favourites: &self.listening.albums,
         };
         let catalog = self.catalog.as_mut().unwrap();
@@ -4295,6 +4324,7 @@ impl App {
         let selected = self.selected;
         let tile_context = TileContext {
             playing_album: self.playing_album(),
+            playlist_actions: self.playlist_action_available(),
             favourites: &self.listening.albums,
         };
         let catalog = self.catalog.as_ref().unwrap();
@@ -4394,7 +4424,11 @@ impl App {
                             collection_buttons(
                                 ui,
                                 &album.tracks,
-                                CollectionOptions::Favourite(saved, album.id),
+                                CollectionOptions::Album {
+                                    saved,
+                                    id: album.id,
+                                    playlist_action: tile_context.playlist_actions,
+                                },
                                 actions,
                             )
                         },
@@ -4464,6 +4498,7 @@ impl App {
                     short_list(
                         ui,
                         ListContext {
+                            playlist_actions: tile_context.playlist_actions,
                             catalog,
                             art,
                             prefs,
@@ -4554,6 +4589,7 @@ impl App {
         let now = self.now();
         let tile_context = TileContext {
             playing_album: self.playing_album(),
+            playlist_actions: self.playlist_action_available(),
             favourites: &self.listening.albums,
         };
         let catalog = self.catalog.as_mut().unwrap();
@@ -4641,6 +4677,7 @@ impl App {
                 ui,
                 "artist-songs",
                 ListContext {
+                    playlist_actions: false,
                     catalog,
                     art: &mut self.art,
                     prefs: &mut self.settings.columns,
@@ -4863,6 +4900,7 @@ impl App {
                 ui,
                 "playlist",
                 ListContext {
+                    playlist_actions: false,
                     catalog,
                     art: &mut self.art,
                     prefs: &mut self.settings.columns,
@@ -4958,6 +4996,7 @@ impl App {
                         playing,
                         selected: selected == Some(entry.track.id) && current != Some(row),
                         dim: current.is_some_and(|c| row < c),
+                        playlist_action: false,
                         favourite: catalog
                             .map_or(Favourite::No, |c| favourite_of(c, local, entry.track.id)),
                         cover: None,
@@ -4986,6 +5025,9 @@ impl App {
             match event {
                 RowEvent::Play(row) => actions.push(Action::QueueJump(row)),
                 RowEvent::Remove(row) => actions.push(Action::QueueRemove(row)),
+                RowEvent::AddToPlaylist(id) => {
+                    actions.push(Action::OpenPlaylistEdit(Selection::Song(id)))
+                }
                 RowEvent::Select(id) => self.selected = Some(id),
                 RowEvent::Star(id) => actions.push(Action::ToggleFavouriteTrack(id)),
                 RowEvent::Album(row) => {
@@ -5022,6 +5064,7 @@ impl App {
         let selected = self.selected;
         let tile_context = TileContext {
             playing_album: self.playing_album(),
+            playlist_actions: self.playlist_action_available(),
             favourites: &self.listening.albums,
         };
         let role = self.artist_role();
@@ -5119,6 +5162,7 @@ impl App {
                                 }
                                 let shown = results.tracks.len().min(4);
                                 let mut list = ListContext {
+                                    playlist_actions: false,
                                     catalog,
                                     art,
                                     prefs,
@@ -5295,6 +5339,7 @@ impl App {
                     ui,
                     "search-songs",
                     ListContext {
+                        playlist_actions: false,
                         catalog,
                         art: &mut self.art,
                         prefs: &mut self.settings.columns,
@@ -5450,7 +5495,9 @@ impl App {
                     actions.push(Action::ToggleNowPlaying);
                 }
                 let x = cover.right() + 12.0;
-                let width = left.right() - x - 40.0;
+                let playlist_action = self.playlist_action_available()
+                    && catalog.is_some_and(|catalog| catalog.track_index(track.id).is_some());
+                let width = left.right() - x - if playlist_action { 70.0 } else { 40.0 };
                 let title = clipped(
                     ui.painter(),
                     pos2(x, cover.top() + 6.0),
@@ -5552,18 +5599,29 @@ impl App {
                     .into_iter()
                     .flatten()
                     .fold(x + artist_width, |right, rect| right.max(rect.right()));
+                let star_right = left.right() - if playlist_action { 48.0 } else { 18.0 };
+                let star = pos2((text_right + 24.0).min(star_right), cover.center().y);
                 self.favourite_star(
                     ui,
-                    Rect::from_center_size(
-                        pos2(
-                            (text_right + 24.0).min(left.right() - 18.0),
-                            cover.center().y,
-                        ),
-                        Vec2::splat(30.0),
-                    ),
+                    Rect::from_center_size(star, Vec2::splat(30.0)),
                     track.id,
                     actions,
                 );
+                if playlist_action {
+                    let rect = Rect::from_center_size(star + vec2(30.0, 0.0), Vec2::splat(30.0));
+                    let mut controls = ui.new_child(UiBuilder::new().max_rect(rect));
+                    if theme::icon_button(
+                        &mut controls,
+                        Icon::PlaylistAdd,
+                        30.0,
+                        colors.muted,
+                        ADD_TO_PLAYLIST,
+                    )
+                    .clicked()
+                    {
+                        actions.push(Action::OpenPlaylistEdit(Selection::Song(track.id)));
+                    }
+                }
             }
             None => {
                 ui.painter()
@@ -6883,6 +6941,7 @@ mod tile_tests {
             let mut output = self.ctx.run_ui(raw, |ui| {
                 let context = TileContext {
                     playing_album: None,
+                    playlist_actions: true,
                     favourites: &self.favourites,
                 };
                 for (column, id) in [10, 30].into_iter().enumerate() {
@@ -7028,6 +7087,25 @@ mod tile_tests {
             clicked.find("Add to Favourites").is_none(),
             "the menu closes"
         );
+    }
+
+    #[test]
+    fn album_tile_playlist_command_selects_the_whole_album() {
+        let mut h = Harness::new();
+        h.press(egui::Key::Tab, egui::Modifiers::NONE);
+        h.press(egui::Key::Tab, egui::Modifiers::NONE);
+        let opened = h.press(egui::Key::Enter, egui::Modifiers::NONE);
+        assert!(opened.find(ADD_TO_PLAYLIST).is_some());
+        h.arrow_to(ADD_TO_PLAYLIST);
+        let chosen = h.press(egui::Key::Enter, egui::Modifiers::NONE);
+
+        let mut actions = Vec::new();
+        tile_actions(&h.catalog, chosen.events, &mut actions);
+        assert!(matches!(
+            actions.as_slice(),
+            [Action::OpenPlaylistEdit(Selection::Album(id))]
+                if *id == h.catalog.albums[h.catalog.album_index[&20]].id
+        ));
     }
 
     #[test]

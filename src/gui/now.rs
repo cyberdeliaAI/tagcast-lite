@@ -22,6 +22,7 @@ use super::{
     Action, App, Message, Page,
     artwork::ArtSize,
     catalog::{self, ArtistRole, format_time},
+    playlist_edit::{ADD_TO_PLAYLIST, Selection},
     quality_label,
     theme::{self, Colors, Icon, Size, clipped, paint_icon, regular, strong},
 };
@@ -575,13 +576,11 @@ impl App {
             egui::Popup::menu(&more).show(|ui| {
                 ui.set_min_width(170.0);
                 ui.spacing_mut().button_padding = vec2(10.0, 5.0);
-                if matches!(self.source, Some(super::Source::Account(_)))
-                    && catalog.is_some_and(|c| {
-                        !c.library.owner.is_empty() && c.track_index(track.id).is_some()
-                    })
-                    && ui.button("Add to playlist…").clicked()
+                if self.playlist_action_available()
+                    && catalog.is_some_and(|catalog| catalog.track_index(track.id).is_some())
+                    && ui.button(ADD_TO_PLAYLIST).clicked()
                 {
-                    actions.push(Action::OpenPlaylistEdit(track.id));
+                    actions.push(Action::OpenPlaylistEdit(Selection::Song(track.id)));
                     ui.close();
                 }
                 if let Some(id) = album_id
