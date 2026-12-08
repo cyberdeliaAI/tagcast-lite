@@ -314,17 +314,28 @@ fn read(
 /// Looks the song up: a search first, keeping records that are this song,
 /// then the exact lookup with album and length.
 pub fn fetch(http: &Http, stop: &CancellationToken, query: &Query) -> Result<Lyrics, Failure> {
+    lookup(query, |path, params| read(http, stop, path, params))
+}
+
+fn lookup(
+    query: &Query,
+    mut read: impl FnMut(&str, &[(&str, String)]) -> Result<Option<Value>, Failure>,
+) -> Result<Lyrics, Failure> {
     let search = [
         ("track_name", query.title.clone()),
         ("artist_name", query.artist.clone()),
     ];
-    let mut candidates: Vec<Value> = match read(http, stop, "search", &search)? {
-        Some(Value::Array(hits)) => hits
-            .into_iter()
-            .take(100)
-            .filter(|hit| same_song(hit, query))
-            .collect(),
-        _ => Vec::new(),
+    let (mut candidates, search_too_large): (Vec<Value>, bool) = match read("search", &search) {
+        Ok(Some(Value::Array(hits))) => (
+            hits.into_iter()
+                .take(100)
+                .filter(|hit| same_song(hit, query))
+                .collect(),
+            false,
+        ),
+        Ok(_) => (Vec::new(), false),
+        Err(Failure::ResponseTooLarge) => (Vec::new(), true),
+        Err(error) => return Err(error),
     };
     // Without a known length, only a single match can be trusted.
     if query.seconds <= 0.0 && candidates.len() > 1 {
@@ -343,19 +354,25 @@ pub fn fetch(http: &Http, stop: &CancellationToken, query: &Query) -> Result<Lyr
             return Ok(lyrics);
         }
     }
-    if query.album.is_empty() || query.seconds <= 0.0 {
-        return Ok(Lyrics::Missing);
+    let lyrics = if query.album.is_empty() || query.seconds <= 0.0 {
+        Lyrics::Missing
+    } else {
+        let exact = [
+            ("track_name", query.title.clone()),
+            ("artist_name", query.artist.clone()),
+            ("album_name", query.album.clone()),
+            ("duration", (query.seconds.round() as u64).to_string()),
+        ];
+        match read("get", &exact)? {
+            Some(record) if same_song(&record, query) => from_record(&record, query.seconds),
+            _ => Lyrics::Missing,
+        }
+    };
+    // A discarded search cannot establish a miss for the lyrics cache.
+    if search_too_large && lyrics == Lyrics::Missing {
+        return Err(Failure::ResponseTooLarge);
     }
-    let exact = [
-        ("track_name", query.title.clone()),
-        ("artist_name", query.artist.clone()),
-        ("album_name", query.album.clone()),
-        ("duration", (query.seconds.round() as u64).to_string()),
-    ];
-    Ok(match read(http, stop, "get", &exact)? {
-        Some(record) if same_song(&record, query) => from_record(&record, query.seconds),
-        _ => Lyrics::Missing,
-    })
+    Ok(lyrics)
 }
 
 #[derive(Serialize, Deserialize)]
@@ -450,6 +467,69 @@ mod tests {
         let instrumental = json!({"instrumental": true, "syncedLyrics": null});
         assert_eq!(from_record(&instrumental, 100.0), Lyrics::Instrumental);
         assert_eq!(from_record(&json!({}), 100.0), Lyrics::Missing);
+    }
+
+    #[test]
+    fn oversized_search_uses_the_bounded_exact_lookup() {
+        let query = Query {
+            title: "Example song".into(),
+            artist: "Example artist".into(),
+            album: "Example album".into(),
+            seconds: 123.4,
+        };
+        let mut requests = Vec::new();
+        let lyrics = lookup(&query, |path, params| {
+            requests.push(path.to_owned());
+            match path {
+                "search" => Err(Failure::ResponseTooLarge),
+                "get" => {
+                    assert_eq!(
+                        params,
+                        [
+                            ("track_name", query.title.clone()),
+                            ("artist_name", query.artist.clone()),
+                            ("album_name", query.album.clone()),
+                            ("duration", "123".into()),
+                        ],
+                    );
+                    Ok(Some(json!({
+                        "trackName": query.title,
+                        "artistName": query.artist,
+                        "duration": query.seconds,
+                        "syncedLyrics": "[00:01.00]Test line",
+                    })))
+                }
+                _ => panic!("Unexpected LRCLIB path: {path}"),
+            }
+        });
+        assert_eq!(requests, ["search", "get"]);
+        assert!(lyrics.unwrap().synced());
+    }
+
+    #[test]
+    fn oversized_search_without_exact_lyrics_remains_an_error() {
+        let mut query = Query {
+            title: "Example song".into(),
+            artist: "Example artist".into(),
+            album: "Example album".into(),
+            seconds: 123.0,
+        };
+        assert_eq!(
+            lookup(&query, |path, _| match path {
+                "search" => Err(Failure::ResponseTooLarge),
+                "get" => Ok(None),
+                _ => panic!("Unexpected LRCLIB path: {path}"),
+            }),
+            Err(Failure::ResponseTooLarge),
+        );
+        query.album.clear();
+        assert_eq!(
+            lookup(&query, |path, _| {
+                assert_eq!(path, "search");
+                Err(Failure::ResponseTooLarge)
+            }),
+            Err(Failure::ResponseTooLarge),
+        );
     }
 
     #[test]

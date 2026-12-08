@@ -98,12 +98,12 @@ impl Http {
             tokio::time::timeout(Duration::from_secs(seconds), async {
                 let mut response = response;
                 if response.content_length().is_some_and(|n| n > max as u64) {
-                    return Err(Failure::Invalid("Response exceeds the size limit"));
+                    return Err(Failure::ResponseTooLarge);
                 }
                 let mut body = Vec::new();
                 while let Some(chunk) = response.chunk().await.map_err(http_error)? {
                     if body.len() + chunk.len() > max {
-                        return Err(Failure::Invalid("Response exceeds the size limit"));
+                        return Err(Failure::ResponseTooLarge);
                     }
                     body.extend_from_slice(&chunk);
                 }
