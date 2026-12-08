@@ -190,11 +190,13 @@ locally saved favourites, queue and listening history.
   song on a wide window and beneath it on a narrow one. The full play queue
   follows, with the current song highlighted. Double-click a row to play it.
   Esc, the player bar cover or **Back to library** closes the view.
-- **Add to playlist:** in **Now playing**, open **More → Add to playlist…** to add the displayed
-  song to an existing iBroadcast playlist. The first use in a session asks you to
-  approve library write access with your existing account. Lite uses that access
-  only for adding songs. Turn it off under **Settings → Account** or quit Lite
-  to discard the editing session.
+- **Add to playlist:** use the list-plus button in the player bar or **More → Add to playlist…**
+  in **Now playing**, on a song in **Songs**, or on an album's track list. On an album page or
+  album tile, including inside **Browse → Genres**, use **More → Add to playlist…** to add
+  the whole album to one existing iBroadcast playlist. Lite appends missing songs in disc
+  and track order. The first use in a session asks you to approve library write access with
+  your existing account. Lite uses that access only for adding songs. Turn it off under
+  **Settings → Account** or quit Lite to discard the editing session.
 - **Quality:** 128 kbps is the default. With Premium, the format pill and
   **Settings → Playback** offer 96, 192, 256 and 320 kbps and Original. A change restarts the current
   track at the same position.

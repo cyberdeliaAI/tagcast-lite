@@ -1,4 +1,4 @@
-//! Add the song selected in Now playing to an existing iBroadcast playlist.
+//! Add a song or album to an existing iBroadcast playlist.
 
 use std::{sync::Arc, thread};
 
@@ -6,16 +6,54 @@ use eframe::egui::{self, RichText, Ui};
 use tagcast_player::{
     CancellationToken, Failure, Result,
     account::{
-        Session, Track, fold,
-        playlist_edit::{Outcome, PlaylistAccess, Target},
+        Session, fold,
+        playlist_edit::{Outcome, PlaylistAccess, Target, missing_tracks},
     },
 };
 
 use super::{
     Action, App, Message, Source,
-    catalog::Catalog,
+    catalog::{Catalog, artist_label, count},
     theme::{self, Size, strong},
 };
+
+pub(super) const ADD_TO_PLAYLIST: &str = "Add to playlist…";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Selection {
+    Song(u64),
+    Album(u64),
+}
+
+impl Selection {
+    fn indices(self, catalog: &Catalog) -> Option<&[usize]> {
+        match self {
+            Self::Song(id) => catalog.by_id.get(&id).map(std::slice::from_ref),
+            Self::Album(id) => catalog
+                .album_index
+                .get(&id)
+                .map(|&index| catalog.albums[index].tracks.as_slice()),
+        }
+    }
+
+    fn label(self, catalog: &Catalog, track_count: usize) -> Option<String> {
+        match self {
+            Self::Song(id) => {
+                let song = catalog.track(catalog.track_index(id)?);
+                Some(format!("{} · {}", song.title, artist_label(&song.artist)))
+            }
+            Self::Album(id) => {
+                let album = &catalog.albums[*catalog.album_index.get(&id)?];
+                Some(format!(
+                    "{} · {} · {}",
+                    album.name,
+                    artist_label(&album.artist),
+                    count(track_count, "song", "songs"),
+                ))
+            }
+        }
+    }
+}
 
 pub enum Intent {
     Authorize,
@@ -39,7 +77,9 @@ pub(super) struct Panel {
 }
 
 struct Dialog {
-    song: Arc<Track>,
+    source: Selection,
+    label: String,
+    tracks: Vec<u64>,
     owner: String,
     query: String,
     selected: Option<u64>,
@@ -117,14 +157,7 @@ impl Panel {
             .show(ctx, |ui| {
                 ui.set_width(width);
                 ui.label(RichText::new("Add to playlist").font(strong(Size::HEADING)));
-                ui.label(
-                    RichText::new(format!(
-                        "{} · {}",
-                        dialog.song.title,
-                        super::catalog::artist_label(&dialog.song.artist)
-                    ))
-                    .color(colors.muted),
-                );
+                ui.label(RichText::new(&dialog.label).color(colors.muted));
                 ui.add_space(10.0);
                 if let Some(feedback) = &dialog.feedback {
                     ui.label(RichText::new(feedback).color(colors.warn));
@@ -152,8 +185,14 @@ impl Panel {
                     Work::Saving => {
                         ui.horizontal(|ui| {
                             ui.spinner();
-                            ui.label("Checking the playlist and adding the song…");
+                            ui.label(match dialog.source {
+                                Selection::Song(_) => "Checking the playlist and adding the song…",
+                                Selection::Album(_) => "Checking the playlist and adding the album…",
+                            });
                         });
+                    }
+                    Work::Idle if !dialog.still_available(catalog) => {
+                        ui.label("The selection changed. Open Add to playlist again.");
                     }
                     Work::Idle if self.access.is_some() => {
                         dialog.choose(ui, catalog, loading, actions);
@@ -182,6 +221,16 @@ impl Panel {
 }
 
 impl Dialog {
+    fn still_available(&self, catalog: &Catalog) -> bool {
+        self.owner == catalog.library.owner
+            && self.source.indices(catalog).is_some_and(|indices| {
+                indices
+                    .iter()
+                    .map(|&index| catalog.track(index).id)
+                    .eq(self.tracks.iter().copied())
+            })
+    }
+
     fn choose(&mut self, ui: &mut Ui, catalog: &Catalog, loading: bool, actions: &mut Vec<Action>) {
         if loading {
             ui.label("Updating the library…");
@@ -220,7 +269,8 @@ impl Dialog {
                 for index in range {
                     let playlist = choices[index];
                     ui.push_id(playlist.id, |ui| {
-                        let already = playlist.tracks.contains(&self.song.id);
+                        let already = missing_tracks(&self.tracks, playlist.tracks.iter().copied())
+                            .is_empty();
                         let selected = self.selected == Some(playlist.id);
                         let label = if already {
                             format!("{} · Already added", playlist.title)
@@ -240,37 +290,66 @@ impl Dialog {
                     });
                 }
             });
-        let available = self
-            .selected
-            .and_then(|id| catalog.playlist_index(id))
-            .is_some_and(|index| {
-                let playlist = &playlists[index];
-                playlist.editable && !playlist.tracks.contains(&self.song.id)
-            });
-        if let Some(id) = self.selected
-            && ui
-                .add_enabled(available, egui::Button::new("Add song"))
+        if let Some(id) = self.selected {
+            let missing = catalog
+                .playlist_index(id)
+                .map(|index| &playlists[index])
+                .filter(|playlist| playlist.editable)
+                .map_or(0, |playlist| {
+                    missing_tracks(&self.tracks, playlist.tracks.iter().copied()).len()
+                });
+            let label = match self.source {
+                Selection::Song(_) => "Add song",
+                Selection::Album(_) => {
+                    let already = self.tracks.len() - missing;
+                    if already > 0 && missing > 0 {
+                        ui.label(format!(
+                            "{} to add · {} already in this playlist",
+                            count(missing, "song", "songs"),
+                            already,
+                        ));
+                    }
+                    "Add album"
+                }
+            };
+            if ui
+                .add_enabled(missing > 0, egui::Button::new(label))
                 .clicked()
-        {
-            actions.push(Action::PlaylistEdit(Intent::Add(id)));
+            {
+                actions.push(Action::PlaylistEdit(Intent::Add(id)));
+            }
         }
     }
 }
 
 impl App {
-    pub(super) fn open_playlist_edit(&mut self, track: u64) {
-        if self.playlists.is_open() || !matches!(self.source, Some(Source::Account(_))) {
+    pub(super) fn playlist_action_available(&self) -> bool {
+        matches!(self.source, Some(Source::Account(_)))
+            && self
+                .catalog
+                .as_ref()
+                .is_some_and(|catalog| !catalog.library.owner.is_empty())
+    }
+
+    pub(super) fn open_playlist_edit(&mut self, source: Selection) {
+        if self.playlists.is_open() || !self.playlist_action_available() {
             return;
         }
         let Some(catalog) = &self.catalog else { return };
-        let Some(index) = catalog.track_index(track) else {
+        let Some(indices) = source
+            .indices(catalog)
+            .filter(|indices| !indices.is_empty())
+        else {
             return;
         };
-        if catalog.library.owner.is_empty() {
+        let Some(label) = source.label(catalog, indices.len()) else {
             return;
-        }
+        };
+        let tracks = indices
+            .iter()
+            .map(|&index| catalog.track(index).id)
+            .collect();
         let owner = catalog.library.owner.clone();
-        let song = catalog.track(index).clone();
         if self
             .playlists
             .access
@@ -280,7 +359,9 @@ impl App {
             self.playlists.disable();
         }
         self.playlists.dialog = Some(Dialog {
-            song,
+            source,
+            label,
+            tracks,
             owner,
             query: String::new(),
             selected: None,
@@ -318,10 +399,7 @@ impl App {
         else {
             return;
         };
-        if !matches!(dialog.work, Work::Idle)
-            || dialog.owner != catalog.library.owner
-            || catalog.track_index(dialog.song.id).is_none()
-        {
+        if !matches!(dialog.work, Work::Idle) || !dialog.still_available(catalog) {
             return;
         }
         let (account, send, ctx, generation) = (
@@ -366,13 +444,7 @@ impl App {
                 else {
                     return;
                 };
-                let target = Target {
-                    library: catalog.library.stamp(),
-                    playlist: id,
-                    title: playlist.title.clone(),
-                    track: dialog.song.id,
-                    already_present: playlist.tracks.contains(&dialog.song.id),
-                };
+                let target = Target::new(catalog.library.stamp(), playlist, dialog.tracks.clone());
                 dialog.work = Work::Saving;
                 thread::spawn(move || {
                     publish(Reply::Added(access.append(
@@ -417,12 +489,16 @@ impl App {
                         self.load_library(true);
                     }
                     Ok(outcome) => {
+                        let message = match (dialog.source, outcome) {
+                            (Selection::Song(_), Outcome::Present) => "Song added to playlist",
+                            (Selection::Album(_), Outcome::Present) => "Album added to playlist",
+                            (Selection::Song(_), _) => "That song is already in the playlist",
+                            (Selection::Album(_), _) => {
+                                "All songs from that album are already in the playlist"
+                            }
+                        };
                         self.playlists.dialog = None;
-                        self.notify(if outcome == Outcome::Present {
-                            "Song added to playlist"
-                        } else {
-                            "That song is already in the playlist"
-                        });
+                        self.notify(message);
                         self.load_library(true);
                     }
                     Err(Failure::Auth) => {

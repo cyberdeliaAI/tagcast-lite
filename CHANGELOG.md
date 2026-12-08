@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.7.1
+
+Add songs to playlists from more places and load lyrics when an LRCLIB search returns too much data.
+
+- **Add to playlist.** Use the playlist button in the player bar or the song menu in **Songs** and on album pages. On an album page or card, including while browsing a genre, choose **Add to playlist…** to add the whole album to an existing playlist. Lite appends missing songs in disc and track order.
+- **LRCLIB lyrics.** If the search response exceeds the size limit, Lite tries the exact lookup using the album and duration when available.
+
 ## 0.7.0
 
 A new Home page, easier library browsing and more room for lyrics.

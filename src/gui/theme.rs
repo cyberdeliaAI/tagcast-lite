@@ -297,6 +297,7 @@ pub enum Icon {
     Album,
     Artist,
     Playlist,
+    PlaylistAdd,
     Queue,
     More,
     Close,
@@ -603,9 +604,9 @@ pub fn paint_icon(painter: &egui::Painter, rect: Rect, icon: Icon, color: Color3
             painter.circle_stroke(p(0.0, -3.5), 3.8 * s, stroke);
             arc(painter, p(0.0, 9.0), 7.5 * s, -2.6, -0.54, stroke);
         }
-        Icon::Playlist | Icon::Queue => {
+        Icon::Playlist | Icon::PlaylistAdd | Icon::Queue => {
             for (i, y) in [-5.5_f32, 0.0, 5.5].into_iter().enumerate() {
-                let end = if icon == Icon::Queue && i == 2 {
+                let end = if icon != Icon::Playlist && i == 2 {
                     -1.0
                 } else {
                     7.5
@@ -614,6 +615,9 @@ pub fn paint_icon(painter: &egui::Painter, rect: Rect, icon: Icon, color: Color3
             }
             if icon == Icon::Queue {
                 painter.add(fill(vec![p(2.5, 2.5), p(8.0, 5.5), p(2.5, 8.5)]));
+            } else if icon == Icon::PlaylistAdd {
+                painter.line_segment([p(2.0, 5.5), p(8.0, 5.5)], stroke);
+                painter.line_segment([p(5.0, 2.5), p(5.0, 8.5)], stroke);
             }
         }
         Icon::More => {

@@ -1,5 +1,7 @@
 //! An explicitly granted, temporary connection that can only append to playlists.
 
+use std::collections::HashSet;
+
 use super::*;
 
 pub(super) const WRITE_SCOPE: &str = "user.library:write";
@@ -11,11 +13,48 @@ pub struct PlaylistAccess {
 }
 
 pub struct Target {
-    pub library: LibraryStamp,
-    pub playlist: u64,
-    pub title: String,
-    pub track: u64,
-    pub already_present: bool,
+    library: LibraryStamp,
+    playlist: u64,
+    title: String,
+    tracks: Vec<u64>,
+    missing: Vec<u64>,
+}
+
+impl Target {
+    pub fn new(library: LibraryStamp, playlist: &Playlist, tracks: Vec<u64>) -> Self {
+        let missing = missing_tracks(&tracks, playlist.tracks.iter().copied());
+        Self {
+            library,
+            playlist: playlist.id,
+            title: playlist.title.clone(),
+            tracks,
+            missing,
+        }
+    }
+}
+
+/// Keeps the source order and skips both existing tracks and repeated IDs.
+pub fn missing_tracks(tracks: &[u64], existing: impl IntoIterator<Item = u64>) -> Vec<u64> {
+    let mut existing = existing.into_iter();
+    if let [track] = tracks {
+        return if existing.any(|id| id == *track) {
+            Vec::new()
+        } else {
+            vec![*track]
+        };
+    }
+    let mut missing: HashSet<_> = tracks.iter().copied().collect();
+    for id in existing {
+        missing.remove(&id);
+        if missing.is_empty() {
+            break;
+        }
+    }
+    tracks
+        .iter()
+        .copied()
+        .filter(|id| missing.remove(id))
+        .collect()
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -78,13 +117,15 @@ impl PlaylistAccess {
         let status = read_account.read_api(stop, "status")?;
         let stamp = LibraryStamp::from_status(&status)?;
         check_owner(&stamp, &self.owner)?;
-        let present = if !stamp.revision.is_empty() && stamp == target.library {
-            target.already_present
+        let refreshed;
+        let missing = if !stamp.revision.is_empty() && stamp == target.library {
+            &target.missing
         } else {
             let library = read_account.read_api(stop, "library")?;
-            inspect(&library, target)?
+            refreshed = inspect(&library, target)?;
+            &refreshed
         };
-        if present {
+        if missing.is_empty() {
             return Ok(Outcome::AlreadyPresent);
         }
         let tokens = self.account.live_tokens(stop)?;
@@ -106,7 +147,7 @@ impl PlaylistAccess {
                 .post("https://api.ibroadcast.com")
                 .bearer_auth(&tokens.access)
                 .json(&json!({
-                    "mode": "appendplaylist", "playlist": target.playlist, "tracks": [target.track],
+                    "mode": "appendplaylist", "playlist": target.playlist, "tracks": missing,
                     "client": "tagcast-player", "version": VERSION, "device_name": APP_NAME,
                 })),
         );
@@ -124,7 +165,8 @@ impl PlaylistAccess {
             Ok(value)
                 if value["result"] == true
                     && number(&value["playlist_id"]) == target.playlist
-                    && has_track(&value["tracks"], target.track) =>
+                    && value["tracks"].is_array()
+                    && missing_from_response(&target.tracks, &value["tracks"]).is_empty() =>
             {
                 return Ok(Outcome::Present);
             }
@@ -133,7 +175,7 @@ impl PlaylistAccess {
         let present = read_account
             .read_api(stop, "library")
             .and_then(|library| inspect(&library, target))
-            .unwrap_or(false);
+            .is_ok_and(|missing| missing.is_empty());
         Ok(if present {
             Outcome::Present
         } else {
@@ -151,24 +193,27 @@ fn check_owner(stamp: &LibraryStamp, owner: &str) -> Result<()> {
     Ok(())
 }
 
-fn has_track(ids: &Value, track: u64) -> bool {
-    ids.as_array()
-        .is_some_and(|ids| ids.iter().any(|id| number(id) == track))
+fn missing_from_response(tracks: &[u64], ids: &Value) -> Vec<u64> {
+    missing_tracks(tracks, ids.as_array().into_iter().flatten().map(number))
 }
 
-fn inspect(value: &Value, target: &Target) -> Result<bool> {
+fn inspect(value: &Value, target: &Target) -> Result<Vec<u64>> {
     let library = &value["library"];
     let tracks = &library["tracks"];
-    let track = &tracks[target.track.to_string()];
-    if track.is_null()
-        || truth(entry(track, tracks, "trashed"))
-        || !entry(track, tracks, "file")
-            .as_str()
-            .is_some_and(crate::transport::valid_track_path)
-    {
-        return Err(Failure::Invalid(
-            "The song is no longer available in this library",
-        ));
+    for id in &target.tracks {
+        let track = &tracks[id.to_string()];
+        if track.is_null()
+            || truth(entry(track, tracks, "trashed"))
+            || !entry(track, tracks, "file")
+                .as_str()
+                .is_some_and(crate::transport::valid_track_path)
+        {
+            return Err(Failure::Invalid(if target.tracks.len() == 1 {
+                "The song is no longer available in this library"
+            } else {
+                "Some songs are no longer available. Reload the library and choose the album again"
+            }));
+        }
     }
     let playlists = &library["playlists"];
     let playlist = &playlists[target.playlist.to_string()];
@@ -181,7 +226,7 @@ fn inspect(value: &Value, target: &Target) -> Result<bool> {
             "The playlist changed in iBroadcast. Reload the library and choose it again",
         ));
     }
-    Ok(has_track(ids, target.track))
+    Ok(missing_from_response(&target.tracks, ids))
 }
 
 #[cfg(test)]
@@ -230,7 +275,13 @@ mod tests {
     #[test]
     fn checks_ordered_native_playlist_membership_and_rejects_stale_targets() {
         let mut fixture = json!({"library":{
-            "tracks": {"map":{"file":0,"trashed":1}, "101":["/128/example/101",false]},
+            "tracks": {
+                "map":{"file":0,"trashed":1},
+                "101":["/128/example/101",false],
+                "102":["/128/example/102",false],
+                "103":["/128/example/103",false],
+                "104":["/128/example/104",false],
+            },
             "albums": {},
             "artists": {},
             "playlists": {
@@ -255,16 +306,21 @@ mod tests {
                 .count(),
             1
         );
-        let mut target = Target {
-            library: library.stamp(),
-            playlist: 10,
-            title: "Mix".into(),
-            track: 101,
-            already_present: false,
-        };
-        assert!(!inspect(&fixture, &target).unwrap());
+        let playlist = library
+            .playlists
+            .iter()
+            .find(|playlist| playlist.id == 10)
+            .unwrap();
+        let mut target = Target::new(library.stamp(), playlist, vec![104, 102, 101, 104]);
+        assert_eq!(target.missing, [104, 101]);
+        assert_eq!(inspect(&fixture, &target).unwrap(), [104, 101]);
         fixture["library"]["playlists"]["10"][3] = json!([102, 103, 102, "101"]);
-        assert!(inspect(&fixture, &target).unwrap());
+        assert_eq!(inspect(&fixture, &target).unwrap(), [104]);
+        fixture["library"]["playlists"]["10"][3] = json!([102, 103, 102, "101", 104]);
+        assert!(inspect(&fixture, &target).unwrap().is_empty());
+        fixture["library"]["tracks"]["104"][1] = json!(true);
+        assert!(inspect(&fixture, &target).is_err());
+        fixture["library"]["tracks"]["104"][1] = json!(false);
         fixture["library"]["playlists"]["10"][0] = json!("Renamed");
         assert!(inspect(&fixture, &target).is_err());
         target.playlist = 12;

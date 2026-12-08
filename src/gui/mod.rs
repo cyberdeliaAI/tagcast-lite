@@ -557,7 +557,7 @@ pub enum Action {
     FindLyrics(bool),
     /// Closes Now playing and opens the Up next panel.
     OpenUpNext,
-    OpenPlaylistEdit(u64),
+    OpenPlaylistEdit(playlist_edit::Selection),
     PlaylistEdit(playlist_edit::Intent),
     OpenAccount,
     AskSignOut,
@@ -1439,7 +1439,7 @@ impl App {
                     self.page = Page::Artists(self.artist_role());
                 }
             }
-            Action::OpenPlaylistEdit(track) => self.open_playlist_edit(track),
+            Action::OpenPlaylistEdit(selection) => self.open_playlist_edit(selection),
             Action::PlaylistEdit(intent) => self.playlist_intent(intent),
             Action::OpenAccount => self.settings_window.open(appearance::Section::Account),
             Action::ToggleNowPlaying => {

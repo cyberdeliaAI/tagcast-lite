@@ -19,6 +19,7 @@ pub enum Failure {
     Http(u16),
     Unsupported,
     Invalid(&'static str),
+    ResponseTooLarge,
     SeekUnavailable,
 }
 
@@ -41,6 +42,7 @@ impl fmt::Display for Failure {
             Self::Http(status) => write!(f, "iBroadcast returned HTTP {status}"),
             Self::Unsupported => f.write_str("This audio format or stream is unsupported"),
             Self::Invalid(message) => f.write_str(message),
+            Self::ResponseTooLarge => f.write_str("Response exceeds the size limit"),
             Self::SeekUnavailable => f.write_str("This position is not yet seekable"),
         }
     }
