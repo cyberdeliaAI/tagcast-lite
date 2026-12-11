@@ -374,6 +374,12 @@ impl App {
         if self.playlists.saving() {
             return;
         }
+        if matches!(intent, Intent::Add(_))
+            && (self.install_after_save || self.updates.phase == super::updates::Phase::Installing)
+        {
+            self.notify("The update needs to finish before adding songs to a playlist");
+            return;
+        }
         match intent {
             Intent::Disable => {
                 self.playlists.reset();

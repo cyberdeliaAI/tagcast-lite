@@ -99,8 +99,9 @@ Screenshots from Tagcast Lite v0.7.0.
 
 ## Using it
 
-Click **Sign in with iBroadcast** to get an iBroadcast device code. Click
-**Open iBroadcast**, enter the code and approve. The player only asks for
+Click **Sign in with iBroadcast**, then **Open iBroadcast** to approve Tagcast Lite
+in your browser. Compare the code shown in Lite with the one in your browser, or enter
+it if iBroadcast asks. The player only asks for
 library and account read access. After that it opens straight into your
 library from a verified, account-bound local copy and checks iBroadcast for changes in the background. Older sign-ins are bound to their account after their first successful status response.
 
@@ -108,19 +109,22 @@ When upgrading from 0.3.6 or earlier, sign in once to authorize Tagcast Lite's
 own iBroadcast registration. Use the same iBroadcast account to access your
 locally saved favourites, queue and listening history.
 
-- **Home** is the start page. It shows a row each of recently played albums, recently added
-  albums (newest uploads first, with their upload date) and random picks from your library,
-  as many as fit the window. **Show all** opens your listening history or Albums sorted by
-  upload date; **Shuffle again** picks other albums. Right-click an album for the queue commands.
+- **Home** shows recently played and recently added albums, five-star albums and random
+  picks. **Recommended albums** uses genres shared with a recently played album, based on your
+  own library. **Refresh** finds a different selection. Open genres or release years from your
+  recent listening, or choose **Show all** for the listening history or newest uploads.
+  Right-click an album for the queue commands.
 - **Sidebar:** Listen (Home, Now playing, Favourites, Recently played, Browse, Playlists)
-  sits above Library (Songs, Albums, Artists). Drag the sidebar's edge to resize it,
+  sits above Library (Songs, Albums, Compilations, Artists). **Compilations** shows albums
+  with **Various Artists** as their album artist. Drag the sidebar's edge to resize it,
   or hide it with the sidebar button at its top (⌥⌘S). Browse by genre, tag or year.
   Search finds artists, albums, songs and playlists as you type; ⌘K jumps to it.
 - **Search:** the All tab shows the top result, the best four songs, the
   artists with their roles, a row of albums and matching playlists; Show all
   opens the matching tab. Songs whose title or artist match come first; songs
   found only through their album artist come last and say so. The Songs tab
-  draws more songs as you scroll.
+  draws more songs as you scroll. **Play** and **Shuffle** use up to the first
+  1,000 matches and show how many songs are included.
 - **Playlists:** search playlists by name and view them in a grid or a list. The overview
   shows custom covers, song counts and durations. Open a playlist to see its iBroadcast
   description when available. If it has no usable custom cover, Lite shows up to four
@@ -129,9 +133,11 @@ locally saved favourites, queue and listening history.
 - **Artists:** everyone credited on a song. Turn on **Only album artists** to list album
   credits instead. Search the artist grid, click Name again to reverse the order or
   click Random to reshuffle. Artist portraits come from iBroadcast where available.
-  Open an artist and switch between **Albums**, **Songs**, **About** and **Similar**. The discography starts
-  with the newest releases. It remembers its own sort by title, year, date added,
-  rating or random order. **Shuffle** mixes songs. **Shuffle albums** mixes whole
+  Open an artist and switch between **Albums**, **Songs**, **About** and **Similar**.
+  **Albums** shows releases credited to the album artist under **As album artist**,
+  followed by **Appears on** for other releases with their credited songs. Both
+  sections start with the newest releases and remember the selected sort by title,
+  year, date added, rating or random order. **Shuffle** mixes songs. **Shuffle albums** mixes whole
   albums and keeps their disc and track order. On narrow windows, find it under
   **More**, alongside **Play in release order**. On a track artist page these
   playback commands include only the songs credited to that artist. Search within the
@@ -190,7 +196,7 @@ locally saved favourites, queue and listening history.
   song on a wide window and beneath it on a narrow one. The full play queue
   follows, with the current song highlighted. Double-click a row to play it.
   Esc, the player bar cover or **Back to library** closes the view.
-- **Add to playlist:** use the list-plus button in the player bar or **More → Add to playlist…**
+- **Add to playlist:** use the note with a plus beside Shuffle in the player bar or **More → Add to playlist…**
   in **Now playing**, on a song in **Songs**, or on an album's track list. On an album page or
   album tile, including inside **Browse → Genres**, use **More → Add to playlist…** to add
   the whole album to one existing iBroadcast playlist. Lite appends missing songs in disc
@@ -210,6 +216,13 @@ to follow playback again.
 
 Click the gear at the bottom of the sidebar to open Settings. Your account button
 next to it opens Account, Settings and Sign out.
+In **Now playing**, **Sleep timer** pauses playback after 15, 30 or 60 minutes,
+or when the current album ends. The queue stays available.
+
+The **Sound** controls in **Settings → Playback** include a ten-band equalizer,
+six built-in presets, AutoEQ text import and ReplayGain volume levelling based on
+your library metadata. Sound settings are saved on this computer.
+
 Under **Playback** you can choose the streaming quality, turn gapless playback
 on or off, turn on lyrics for Now playing, and pick the audio
 output: the system default or a specific device. **Reconnect** opens it again,
@@ -218,10 +231,15 @@ and library counts, reload the library with **Reload**, or **Sign out**.
 
 From an artist page, open the **Similar** tab to find albums by other artists in your library
 with shared genres. Open a recommendation by its cover or title, play the album, or
-choose **Play next** or **Add to queue**. An optional **Last.fm Pro**
-source appears when you save an API key in **Settings → Discovery**. Selecting that source
-sends the artist name to Last.fm and shows albums you own by similar artists.
-Removing the key hides that source again.
+choose **Play next** or **Add to queue**. Similar uses **Shared genres** by default.
+Saving a Last.fm API key in **Settings → Discovery** enables **Last.fm Pro** as the default
+source for Similar. Opening that tab sends the artist name to Last.fm and shows albums you own
+by similar artists. With a saved key, you can choose **Shared genres** or **Last.fm Pro**
+in Discovery settings. Removing the key switches Similar to **Shared genres**.
+Choose **Start artist radio** on this
+tab to mix a random album by the artist with the recommendations. Lite replenishes
+the queue as you listen and reshuffles after every song has played. **Turn off radio**
+in **Now playing** keeps your queue and stops adding songs.
 
 For biographies and album notes, enable **Background from TheAudioDB** in
 **Settings → Discovery**. Open the **About** tab on an artist page or **About this
@@ -289,6 +307,11 @@ that client. In the app, choose **Settings → Account → Sign out** and confir
 The full Tagcast app uses separate credentials and settings.
 
 ## Playback
+
+Turn on **Record played tracks** in **Settings → Playback** to add your Lite plays to
+iBroadcast’s listening history. Lite reports a track once per play, after more than
+ten seconds of audio playback. This setting is off by default and saved per account.
+Lite keeps its local **Recently played** list independently of this setting.
 
 The player streams audio into memory. It uses HTTP byte ranges when available.
 A complete non-range stream is seekable from a bounded in-memory copy. If the

@@ -2,7 +2,7 @@
 
 pub(super) mod artist;
 
-use std::sync::Arc;
+use std::{collections::BTreeMap, sync::Arc};
 
 use eframe::egui::{
     self, Align, Align2, Color32, CornerRadius, CursorIcon, Id, Layout, Rangef, Rect, RichText,
@@ -1306,9 +1306,14 @@ struct AlbumGrid {
     salt: &'static str,
     reset: bool,
     detail: Option<AlbumSort>,
-    /// Headings and the jump index follow this sort. `None` draws neither.
-    sections: Option<AlbumSort>,
+    sections: AlbumSections,
     size: CoverSize,
+}
+
+enum AlbumSections {
+    None,
+    BySort(AlbumSort),
+    ByCredit { album_artist_count: usize },
 }
 
 /// A genre, tag or year: its name on one line, the counts below, and for
@@ -1475,7 +1480,7 @@ fn album_grid(
     context: TileContext<'_>,
     actions: &mut Vec<Action>,
 ) {
-    let indexed = display.sections.is_some();
+    let indexed = matches!(display.sections, AlbumSections::BySort(_));
     let width = ui.available_width() - 4.0 - if indexed { grid::JUMP } else { 0.0 };
     let min = display.size.min_width();
     let text = tile_text_height(ui, 2, display.detail.is_some());
@@ -1485,7 +1490,11 @@ fn album_grid(
         first: albums.first().copied().unwrap_or(usize::MAX),
         last: albums.last().copied().unwrap_or(usize::MAX),
         source: albums.as_ptr() as usize,
-        kind: display.sections.map_or(0, |sort| sort as u8 + 1),
+        kind: match display.sections {
+            AlbumSections::None => 0,
+            AlbumSections::BySort(sort) => sort as u8 + 1,
+            AlbumSections::ByCredit { .. } => u8::MAX,
+        },
         columns: metrics.columns,
         row_height: metrics.row_height,
     };
@@ -1496,10 +1505,17 @@ fn album_grid(
         display.reset,
         metrics,
         signature,
-        |item| {
-            display
-                .sections
-                .and_then(|sort| catalog.albums[albums[item]].section(sort))
+        |item| match display.sections {
+            AlbumSections::None => None,
+            AlbumSections::BySort(sort) => catalog.albums[albums[item]].section(sort),
+            AlbumSections::ByCredit { album_artist_count } => {
+                let title = if item < album_artist_count {
+                    "As album artist"
+                } else {
+                    "Appears on"
+                };
+                Some(grid::SectionKey::Named(title))
+            }
         },
         |ui, rect, item| {
             let album = albums[item];
@@ -2392,7 +2408,7 @@ fn album_details(
                     }
                 });
             ui.add_space(10.0);
-            if ui.link("About this album").clicked() {
+            if theme::pill(ui, Some(Icon::Info), "About this album", false).clicked() {
                 actions.push(Action::Go(Page::Background(
                     super::discovery::Subject::Album(album.artist.clone(), album.name.clone()),
                 )));
@@ -2489,6 +2505,7 @@ const SHELF_GAP: f32 = 30.0;
 /// One row of album tiles on Home.
 struct Shelf<'a> {
     title: &'a str,
+    subtitle: Option<&'a str>,
     /// The text button at the right of the heading, with its tooltip.
     button: Option<(&'a str, &'a str)>,
     /// Shown instead of tiles when there are no albums.
@@ -2533,6 +2550,9 @@ fn album_shelf(
                 });
             }
         });
+        if let Some(subtitle) = shelf.subtitle {
+            ui.label(RichText::new(subtitle).color(colors.muted));
+        }
         ui.add_space(8.0);
         if shelf.albums.is_empty() {
             ui.label(RichText::new(shelf.empty).color(colors.muted));
@@ -2548,6 +2568,9 @@ fn album_shelf(
             let x = area.left() + slot as f32 * (metrics.tile + metrics.gap);
             let rect =
                 Rect::from_min_size(pos2(x, area.top()), vec2(metrics.tile, metrics.row_height));
+            if !ui.is_rect_visible(rect) {
+                continue;
+            }
             let detail = shelf
                 .detail
                 .and_then(|sort| catalog.albums[album].sort_detail(sort));
@@ -2557,8 +2580,74 @@ fn album_shelf(
     clicked
 }
 
+fn most_common<T: Ord>(values: impl Iterator<Item = T>, limit: usize) -> Vec<T> {
+    let mut counts = BTreeMap::new();
+    for value in values {
+        *counts.entry(value).or_insert(0_usize) += 1;
+    }
+    let mut counts: Vec<_> = counts.into_iter().collect();
+    counts.sort_by(|(a, a_count), (b, b_count)| b_count.cmp(a_count).then_with(|| a.cmp(b)));
+    counts
+        .into_iter()
+        .take(limit)
+        .map(|(value, _)| value)
+        .collect()
+}
+
+fn home_browse(ui: &mut Ui, catalog: &Catalog, recent: &[usize], actions: &mut Vec<Action>) {
+    let genres = most_common(
+        recent.iter().flat_map(|&album| catalog.album_genres(album)),
+        8,
+    );
+    let years = most_common(
+        recent
+            .iter()
+            .map(|&album| catalog.albums[album].year)
+            .filter(|&year| year != 0),
+        6,
+    );
+    if genres.is_empty() && years.is_empty() {
+        return;
+    }
+    ui.add_space(SHELF_GAP);
+    ui.label(RichText::new("From your recent listening").font(strong(Size::LEAD)));
+    ui.add_space(6.0);
+    if !genres.is_empty() {
+        ui.horizontal_wrapped(|ui| {
+            ui.weak("Genres");
+            for genre in genres {
+                if theme::pill(ui, None, genre, false).clicked() {
+                    actions.push(Action::Go(Page::BrowseAlbums(BrowseGroup::Genre(
+                        genre.to_owned(),
+                    ))));
+                }
+            }
+        });
+    }
+    if !years.is_empty() {
+        ui.horizontal_wrapped(|ui| {
+            ui.weak("Release years");
+            for year in years {
+                if theme::pill(ui, None, &year.to_string(), false).clicked() {
+                    actions.push(Action::Go(Page::BrowseAlbums(BrowseGroup::Year(year))));
+                }
+            }
+        });
+    }
+}
+
 /// Play, Shuffle and a menu with the queue commands. `rtl` is for right-to-left layouts.
 fn play_buttons(ui: &mut Ui, tracks: &[usize], actions: &mut Vec<Action>, rtl: bool) {
+    play_buttons_with_labels(ui, tracks, actions, rtl, ["Play", "Shuffle"]);
+}
+
+fn play_buttons_with_labels(
+    ui: &mut Ui,
+    tracks: &[usize],
+    actions: &mut Vec<Action>,
+    rtl: bool,
+    labels: [&str; 2],
+) {
     let colors = theme::colors(ui.ctx());
     let enabled = !tracks.is_empty();
     ui.add_enabled_ui(enabled, |ui| {
@@ -2570,7 +2659,7 @@ fn play_buttons(ui: &mut Ui, tracks: &[usize], actions: &mut Vec<Action>, rtl: b
         for item in order {
             match item {
                 0 => {
-                    if theme::pill(ui, Some(Icon::Play), "Play", true).clicked() {
+                    if theme::pill(ui, Some(Icon::Play), labels[0], true).clicked() {
                         actions.push(Action::Play {
                             tracks: tracks.to_vec(),
                             start: Some(0),
@@ -2579,7 +2668,7 @@ fn play_buttons(ui: &mut Ui, tracks: &[usize], actions: &mut Vec<Action>, rtl: b
                     }
                 }
                 1 => {
-                    if theme::pill(ui, Some(Icon::Shuffle), "Shuffle", false).clicked() {
+                    if theme::pill(ui, Some(Icon::Shuffle), labels[1], false).clicked() {
                         actions.push(Action::Play {
                             tracks: tracks.to_vec(),
                             start: None,
@@ -2808,7 +2897,17 @@ impl App {
     /// The Listen and Library groups.
     fn nav_groups(&self, ui: &mut Ui, actions: &mut Vec<Action>) {
         let catalog = self.catalog.as_ref();
-        let page = &self.page;
+        let compilations = Page::BrowseAlbums(BrowseGroup::Compilations);
+        let page = if matches!(self.page, Page::Album(_))
+            && self
+                .history
+                .last()
+                .is_some_and(|visit| !visit.now_open && visit.page == compilations)
+        {
+            &compilations
+        } else {
+            &self.page
+        };
         let role = self.artist_role();
         let library = [
             (
@@ -2822,6 +2921,12 @@ impl App {
                 "Albums",
                 Page::Albums,
                 catalog.map(|c| c.albums.len()),
+            ),
+            (
+                Icon::Grid,
+                "Compilations",
+                compilations.clone(),
+                catalog.map(Catalog::compilation_count),
             ),
             (
                 Icon::Artist,
@@ -2889,9 +2994,10 @@ impl App {
                         (page, &target),
                         (Page::Album(_), Page::Albums)
                             | (Page::Playlist(_), Page::Playlists)
-                            | (Page::BrowseAlbums(_), Page::Browse)
                             | (Page::Artists(_) | Page::Artist(..), Page::Artists(_))
-                    );
+                    )
+                    || (target == Page::Browse
+                        && matches!(page, Page::BrowseAlbums(group) if *group != BrowseGroup::Compilations));
                 if nav_item(ui, Some(icon), label, n, selected && !self.now_open).clicked() {
                     actions.push(Action::Show(target));
                 }
@@ -3222,6 +3328,7 @@ impl App {
                 .into(),
             Page::Browse => "Browse".into(),
             Page::BrowseAlbums(group) => match group {
+                BrowseGroup::Compilations => "Compilations".into(),
                 BrowseGroup::Genre(s) | BrowseGroup::Tag(s) => format!("Browse › {s}"),
                 BrowseGroup::Year(y) => format!("Browse › {y}"),
             },
@@ -3896,7 +4003,13 @@ impl App {
             format_length(seconds)
         );
         page_header(ui, "Songs", &subtitle, |ui| {
-            play_buttons_reversed(ui, &order, actions)
+            if self.songs_query.trim().is_empty() {
+                play_buttons_reversed(ui, &order, actions);
+            } else {
+                let count = count(order.len(), "song", "songs");
+                let (play, shuffle) = (format!("Play {count}"), format!("Shuffle {count}"));
+                play_buttons_with_labels(ui, &order, actions, true, [&play, &shuffle]);
+            }
         });
         let search = theme::search_field(
             ui,
@@ -3960,8 +4073,7 @@ impl App {
         row_actions(catalog, &order, events, &mut self.selected, None, actions);
     }
 
-    /// The start page: recently played and recently added albums, and a few
-    /// at random.
+    /// The start page: recent albums and ways into the library.
     fn home_page(&mut self, ui: &mut Ui, actions: &mut Vec<Action>) {
         let context = TileContext {
             playing_album: self.playing_album(),
@@ -3972,6 +4084,8 @@ impl App {
         let catalog = self.catalog.as_mut().unwrap();
         let recent = catalog.recent_albums(&self.listening.recent, SHELF_ALBUMS);
         let added = catalog.recently_added(SHELF_ALBUMS);
+        let rated = catalog.five_star_albums(SHELF_ALBUMS);
+        let recommended = catalog.home_recommendation(&recent, false);
         let albums = catalog.albums.len();
         let picks = self
             .home_picks
@@ -3989,6 +4103,9 @@ impl App {
             ),
             |_| {},
         );
+        let recommendation_note = recommended
+            .as_ref()
+            .map(|row| format!("Shares genres with {}", catalog.albums[row.seed].name));
         let added_empty = if !catalog.library.has_album_metadata() {
             if self.loading.is_some() {
                 "Loading upload dates…"
@@ -3999,62 +4116,86 @@ impl App {
             "No upload dates in your albums"
         };
         let mut tiles = Vec::new();
-        let (mut all_recent, mut all_added, mut reshuffle) = (false, false, false);
+        let (mut all_recent, mut all_added, mut reshuffle, mut refresh) =
+            (false, false, false, false);
         egui::ScrollArea::vertical()
             .id_salt("home")
             .auto_shrink([false, false])
             .show(ui, |ui| {
-                // Keeps Show all and Shuffle again clear of the floating scroll bar.
+                // Keeps heading buttons clear of the floating scroll bar.
                 ui.set_max_width(ui.available_width() - 12.0);
                 ui.add_space(6.0);
-                all_recent = album_shelf(
+                let mut show = |ui: &mut Ui, shelf| {
+                    album_shelf(ui, shelf, catalog, &mut self.art, size, context, &mut tiles)
+                };
+                all_recent = show(
                     ui,
                     Shelf {
                         title: "Recently played",
+                        subtitle: None,
                         button: (!recent.is_empty())
                             .then_some(("Show all", "All recently played songs")),
                         empty: "Albums you play show up here.",
                         albums: &recent,
                         detail: None,
                     },
-                    catalog,
-                    &mut self.art,
-                    size,
-                    context,
-                    &mut tiles,
                 );
                 ui.add_space(SHELF_GAP);
-                all_added = album_shelf(
+                all_added = show(
                     ui,
                     Shelf {
                         title: "Recently added",
+                        subtitle: None,
                         button: (!added.is_empty())
                             .then_some(("Show all", "All albums, newest uploads first")),
                         empty: added_empty,
                         albums: &added,
                         detail: Some(AlbumSort::Added),
                     },
-                    catalog,
-                    &mut self.art,
-                    size,
-                    context,
-                    &mut tiles,
                 );
+                if let Some(row) = &recommended {
+                    ui.add_space(SHELF_GAP);
+                    refresh = show(
+                        ui,
+                        Shelf {
+                            title: "Recommended albums",
+                            subtitle: recommendation_note.as_deref(),
+                            button: (recent.len() > 1 || row.albums.len() > 1).then_some((
+                                "Refresh",
+                                "Suggest different albums from your library",
+                            )),
+                            empty: "",
+                            albums: &row.albums,
+                            detail: None,
+                        },
+                    );
+                }
+                home_browse(ui, catalog, &recent, actions);
+                if !rated.is_empty() {
+                    ui.add_space(SHELF_GAP);
+                    show(
+                        ui,
+                        Shelf {
+                            title: "Five-star albums",
+                            subtitle: None,
+                            button: None,
+                            empty: "",
+                            albums: &rated,
+                            detail: None,
+                        },
+                    );
+                }
                 ui.add_space(SHELF_GAP);
-                reshuffle = album_shelf(
+                reshuffle = show(
                     ui,
                     Shelf {
                         title: "Random picks",
+                        subtitle: None,
                         button: (albums > 1).then_some(("Shuffle again", "Pick other albums")),
                         empty: "No albums in your library",
                         albums: &picks,
                         detail: None,
                     },
-                    catalog,
-                    &mut self.art,
-                    size,
-                    context,
-                    &mut tiles,
                 );
                 ui.add_space(24.0);
             });
@@ -4069,6 +4210,14 @@ impl App {
         }
         if reshuffle {
             self.home_picks = None;
+            ui.ctx().request_repaint();
+        }
+        if refresh {
+            self.catalog
+                .as_mut()
+                .unwrap()
+                .home_recommendation(&recent, true);
+            ui.ctx().request_repaint();
         }
     }
 
@@ -4093,6 +4242,7 @@ impl App {
         });
         let year;
         let title = match group {
+            Some(BrowseGroup::Compilations) => "Compilations",
             Some(BrowseGroup::Genre(label) | BrowseGroup::Tag(label)) => label,
             Some(BrowseGroup::Year(value)) => {
                 year = value.to_string();
@@ -4174,7 +4324,12 @@ impl App {
         }
         ui.add_space(14.0);
         if indices.is_empty() {
-            centered_message(ui, false, "No albums", "");
+            let message = if matches!(group, Some(BrowseGroup::Compilations)) {
+                "No compilations in your library"
+            } else {
+                "No albums"
+            };
+            centered_message(ui, false, message, "");
             return;
         }
         ui.push_id(group, |ui| {
@@ -4184,7 +4339,7 @@ impl App {
                     salt: "albums",
                     reset,
                     detail,
-                    sections: Some(sort),
+                    sections: AlbumSections::BySort(sort),
                     size: self.settings.cover_size,
                 },
                 catalog,
@@ -4357,15 +4512,18 @@ impl App {
         // Side by side on a wide page: the details beside the header and more
         // albums beside the songs. A narrow page puts both under the songs.
         const SIDE: f32 = 300.0;
-        let narrow = ui.available_width() < 560.0 + SIDE;
+        // Keep the header and the scrollable content aligned beside the floating bar.
+        const SCROLL_GUTTER: f32 = 16.0;
+        let content_width = (ui.available_width() - SCROLL_GUTTER).max(0.0);
+        let narrow = content_width < 560.0 + SIDE;
         let others = more_albums(catalog, index);
         let page_height = ui.available_height();
         let mut clicks = HeaderClicks::default();
         ui.horizontal_top(|ui| {
             let width = if narrow {
-                ui.available_width()
+                content_width
             } else {
-                ui.available_width() - SIDE - 32.0
+                content_width - SIDE - 32.0 - ui.spacing().item_spacing.x
             };
             ui.allocate_ui_with_layout(
                 vec2(width, page_height),
@@ -4490,6 +4648,7 @@ impl App {
             .id_salt(("album-body", album.id))
             .auto_shrink([false, false])
             .show(ui, |ui| {
+                ui.set_max_width(content_width);
                 let local = &self.listening.tracks;
                 let songs = |ui: &mut Ui,
                              art: &mut Artwork,
@@ -4593,11 +4752,19 @@ impl App {
             favourites: &self.listening.albums,
         };
         let catalog = self.catalog.as_mut().unwrap();
+        let discography = catalog.discography_order(
+            key,
+            self.settings.discography_sort,
+            self.settings.discography_reversed,
+            false,
+        );
         let Some(artist) = catalog.artist_by_key(key, role) else {
             centered_message(ui, false, "This artist is no longer in your library", "");
             return;
         };
+        let mut discography = discography.expect("current artist");
         let credits = artist.credits(role).unwrap();
+        let album_count = discography.albums.len();
         let texture = artist_texture(
             &mut self.art,
             catalog,
@@ -4608,7 +4775,7 @@ impl App {
         let eyebrow = role.singular().to_uppercase();
         let meta = format!(
             "{} · {}",
-            count(credits.albums.len(), "album", "albums"),
+            count(album_count, "album", "albums"),
             count(credits.tracks.len(), "song", "songs")
         );
         let clicks = collection_header(
@@ -4640,7 +4807,7 @@ impl App {
         ui.add_space(16.0);
         let id = ui.make_persistent_id(("artist-tabs", &catalog.library.owner));
         let current = ui.data(|data| data.get_temp(id)).unwrap_or_default();
-        let tab = artist::tabs(ui, current, credits.albums.len(), credits.tracks.len());
+        let tab = artist::tabs(ui, current, album_count, credits.tracks.len());
         if tab != current {
             self.discovery.leave();
             ui.data_mut(|data| data.insert_temp(id, tab));
@@ -4657,8 +4824,14 @@ impl App {
                 return;
             }
             artist::Tab::Similar => {
-                self.discovery
-                    .discover(ui, catalog, &mut self.art, role, key, actions);
+                self.discovery.discover(
+                    ui,
+                    catalog,
+                    &mut self.art,
+                    (role, key),
+                    self.settings.shared_genres_only,
+                    actions,
+                );
                 return;
             }
             artist::Tab::Albums | artist::Tab::Songs => (),
@@ -4711,15 +4884,16 @@ impl App {
             false,
         );
         let sort = self.settings.discography_sort;
-        let albums = catalog
-            .discography_order(
-                key,
-                role,
-                sort,
-                self.settings.discography_reversed,
-                reset && sort == AlbumSort::Random,
-            )
-            .expect("current artist");
+        if reset {
+            discography = catalog
+                .discography_order(
+                    key,
+                    sort,
+                    self.settings.discography_reversed,
+                    sort == AlbumSort::Random,
+                )
+                .expect("current artist");
+        }
         ui.add_space(10.0);
         album_grid(
             ui,
@@ -4727,12 +4901,14 @@ impl App {
                 salt: "artist-albums",
                 reset,
                 detail: matches!(sort, AlbumSort::Added | AlbumSort::Rating).then_some(sort),
-                sections: None,
+                sections: AlbumSections::ByCredit {
+                    album_artist_count: discography.album_artist_count,
+                },
                 size: self.settings.cover_size,
             },
             catalog,
             &mut self.art,
-            &albums,
+            &discography.albums,
             tile_context,
             actions,
         );
@@ -5322,7 +5498,7 @@ impl App {
                     salt: "search-albums",
                     reset: false,
                     detail: None,
-                    sections: None,
+                    sections: AlbumSections::None,
                     size: self.settings.cover_size,
                 },
                 catalog,
@@ -5333,6 +5509,16 @@ impl App {
             ),
             SearchTab::Songs if results.tracks.is_empty() => empty(ui, "songs"),
             SearchTab::Songs => {
+                let playable = &results.tracks[..results.tracks.len().min(1_000)];
+                let count = count(playable.len(), "song", "songs");
+                let (play, shuffle) = (format!("Play {count}"), format!("Shuffle {count}"));
+                ui.horizontal_wrapped(|ui| {
+                    play_buttons_with_labels(ui, playable, actions, false, [&play, &shuffle]);
+                    if playable.len() < results.tracks.len() {
+                        ui.weak("First 1,000 matches");
+                    }
+                });
+                ui.add_space(8.0);
                 // Draws more songs whenever the end of the list comes into view.
                 let shown = self.search_shown.min(results.tracks.len());
                 let output = library_list(
@@ -5495,9 +5681,7 @@ impl App {
                     actions.push(Action::ToggleNowPlaying);
                 }
                 let x = cover.right() + 12.0;
-                let playlist_action = self.playlist_action_available()
-                    && catalog.is_some_and(|catalog| catalog.track_index(track.id).is_some());
-                let width = left.right() - x - if playlist_action { 70.0 } else { 40.0 };
+                let width = left.right() - x - 8.0;
                 let title = clipped(
                     ui.painter(),
                     pos2(x, cover.top() + 6.0),
@@ -5572,7 +5756,7 @@ impl App {
                         actions.push(Action::Go(Page::Artist(ArtistRole::Track, a.key.clone())));
                     }
                 }
-                let album_line = (!track.album.is_empty()).then(|| {
+                if !track.album.is_empty() {
                     clipped(
                         ui.painter(),
                         pos2(x, cover.top() + 44.0),
@@ -5580,47 +5764,7 @@ impl App {
                         regular(Size::SMALL),
                         colors.faint,
                         width,
-                    )
-                });
-                // Right after the song's lines, so it reads as part of the song.
-                // The artist counts even while "Buffering…" stands in for it,
-                // so the star does not move at the start of every song.
-                let artist_width = ui
-                    .painter()
-                    .layout_no_wrap(
-                        catalog::artist_label(&track.artist).to_owned(),
-                        regular(Size::SMALL),
-                        colors.muted,
-                    )
-                    .size()
-                    .x
-                    .min(width);
-                let text_right = [Some(title), Some(sub), album_line]
-                    .into_iter()
-                    .flatten()
-                    .fold(x + artist_width, |right, rect| right.max(rect.right()));
-                let star_right = left.right() - if playlist_action { 48.0 } else { 18.0 };
-                let star = pos2((text_right + 24.0).min(star_right), cover.center().y);
-                self.favourite_star(
-                    ui,
-                    Rect::from_center_size(star, Vec2::splat(30.0)),
-                    track.id,
-                    actions,
-                );
-                if playlist_action {
-                    let rect = Rect::from_center_size(star + vec2(30.0, 0.0), Vec2::splat(30.0));
-                    let mut controls = ui.new_child(UiBuilder::new().max_rect(rect));
-                    if theme::icon_button(
-                        &mut controls,
-                        Icon::PlaylistAdd,
-                        30.0,
-                        colors.muted,
-                        ADD_TO_PLAYLIST,
-                    )
-                    .clicked()
-                    {
-                        actions.push(Action::OpenPlaylistEdit(Selection::Song(track.id)));
-                    }
+                    );
                 }
             }
             None => {
@@ -5637,14 +5781,23 @@ impl App {
             }
         }
 
-        // Centre: transport buttons and the position bar.
+        // Centre: song actions, transport buttons and the position bar.
         let has_track = entry.is_some();
+        let playlist_action = self.playlist_action_available()
+            && entry.as_ref().is_some_and(|entry| {
+                catalog.is_some_and(|catalog| catalog.track_index(entry.track.id).is_some())
+            });
         let playing = matches!(
             snapshot.phase,
             Phase::Playing | Phase::Buffering | Phase::Recovering
         ) && !snapshot.paused;
         let cy = center.top() + 22.0;
-        let cx = center.center().x;
+        let seek_center = center.center().x;
+        let outer_offset = 104.0;
+        let action_step = 34.0;
+        let action_width = action_step * f32::from(u8::from(has_track) + u8::from(playlist_action));
+        // Shift the controls group just enough to fit on narrow windows.
+        let cx = seek_center.max(center.left() + outer_offset + 16.0 + action_width);
         let button = |ui: &mut Ui,
                       x: f32,
                       size: f32,
@@ -5660,6 +5813,24 @@ impl App {
                 })
                 .inner
         };
+        if let Some(entry) = &entry {
+            let leading = cx - outer_offset - action_width;
+            let star = Rect::from_center_size(pos2(leading, cy), Vec2::splat(30.0));
+            self.favourite_star(ui, star, entry.track.id, actions);
+            if playlist_action
+                && button(
+                    ui,
+                    leading + action_step,
+                    30.0,
+                    Icon::PlaylistAdd,
+                    colors.muted,
+                    ADD_TO_PLAYLIST,
+                    true,
+                )
+            {
+                actions.push(Action::OpenPlaylistEdit(Selection::Song(entry.track.id)));
+            }
+        }
         let shuffle_color = if self.settings.shuffle {
             colors.accent_text
         } else {
@@ -5667,7 +5838,7 @@ impl App {
         };
         if button(
             ui,
-            cx - 104.0,
+            cx - outer_offset,
             32.0,
             Icon::Shuffle,
             shuffle_color,
@@ -5716,7 +5887,7 @@ impl App {
         };
         if button(
             ui,
-            cx + 104.0,
+            cx + outer_offset,
             32.0,
             repeat_icon,
             repeat_color,
@@ -5726,8 +5897,8 @@ impl App {
             actions.push(Action::CycleRepeat);
         }
         for (on, x) in [
-            (self.settings.shuffle, cx - 104.0),
-            (self.settings.repeat != Repeat::Off, cx + 104.0),
+            (self.settings.shuffle, cx - outer_offset),
+            (self.settings.repeat != Repeat::Off, cx + outer_offset),
         ] {
             if on {
                 ui.painter()
@@ -5738,7 +5909,7 @@ impl App {
         let bar_y = center.bottom() - 14.0;
         let label_w = 46.0;
         let bar_width = (center.width() - 2.0 * label_w - 16.0).min(640.0);
-        let bar = Rect::from_center_size(pos2(cx, bar_y), vec2(bar_width, 4.0));
+        let bar = Rect::from_center_size(pos2(seek_center, bar_y), vec2(bar_width, 4.0));
         self.seek_bar(
             ui,
             Id::unique("seek"),
@@ -6485,7 +6656,7 @@ fn artist_card(
         .clicked()
 }
 
-/// Draw directly from the shared thumbnail textures. Each tile keeps its source aspect ratio.
+/// Draw the playlist art at the displayed size, using album covers as a fallback.
 fn playlist_cover(
     ui: &Ui,
     rect: Rect,
@@ -6497,15 +6668,30 @@ fn playlist_cover(
     if !ui.is_rect_visible(rect) {
         return;
     }
+    let pixels_per_point = ui.ctx().pixels_per_point();
+    let mut picture = |id, area: Rect| {
+        let pixels = area.size().max_elem() * pixels_per_point;
+        let mut size = match pixels {
+            pixels if pixels <= ArtSize::Small as u32 as f32 => ArtSize::Small,
+            pixels if pixels <= ArtSize::Grid as u32 as f32 => ArtSize::Grid,
+            _ => ArtSize::Detail,
+        };
+        let mut texture = art.get(id, size, &catalog.library);
+        if texture.is_none() && size != ArtSize::Small && art.unavailable(id, size) {
+            size = ArtSize::Small;
+            texture = art.get(id, size, &catalog.library);
+        }
+        (texture, art.unavailable(id, size))
+    };
     if custom != 0 {
-        let texture = art.get(custom, ArtSize::Small, &catalog.library);
-        if texture.is_some() || !art.unavailable(custom, ArtSize::Small) {
+        let (texture, unavailable) = picture(custom, rect);
+        if texture.is_some() || !unavailable {
             paint_playlist_tile(ui, rect, texture, false);
             return;
         }
     }
     let mut tile = |area, id| {
-        let texture = art.get(id, ArtSize::Small, &catalog.library);
+        let (texture, _) = picture(id, area);
         paint_playlist_tile(ui, area, texture, covers.len() > 1);
     };
     let (left, right) = rect.split_left_right_at_fraction(0.5);

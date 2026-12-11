@@ -125,6 +125,13 @@ jobs:
           } finally {
             $pe.Dispose()
           }
+          Add-Type -Namespace Tagcast -Name ExecutableIcons -MemberDefinition @'
+          [System.Runtime.InteropServices.DllImport("shell32.dll", CharSet = System.Runtime.InteropServices.CharSet.Unicode, ExactSpelling = true)]
+          public static extern uint ExtractIconExW(string file, int index, IntPtr large, IntPtr small, uint count);
+          '@
+          if ([Tagcast.ExecutableIcons]::ExtractIconExW($exe, -1, [IntPtr]::Zero, [IntPtr]::Zero, 0) -ne 1) {
+            throw 'The Windows executable must contain the Tagcast Lite icon'
+          }
           $package = (cargo metadata --locked --no-deps --format-version 1 | ConvertFrom-Json).packages[0]
           $versionOutput = & $exe --version | Out-String
           if ($LASTEXITCODE -ne 0 -or $versionOutput.Trim() -cne "tagcast-player $($package.version)") {

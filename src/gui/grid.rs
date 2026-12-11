@@ -58,6 +58,8 @@ pub enum SectionKey {
     Decade(u32),
     /// The first letter of the sort name, or `#` for anything else.
     Letter(char),
+    /// A named section without a jump index entry.
+    Named(&'static str),
 }
 
 impl SectionKey {
@@ -75,19 +77,21 @@ impl SectionKey {
             Self::Year(year) => year.to_string(),
             Self::Decade(decade) => format!("{decade}s"),
             Self::Letter(letter) => letter.to_string(),
+            Self::Named(title) => title.to_owned(),
         }
     }
 
-    /// The short jump index label and its full name.
-    fn jump(self) -> (String, String) {
-        match self {
+    /// The short jump index label and its full name, when applicable.
+    fn jump(self) -> Option<(String, String)> {
+        Some(match self {
             Self::Year(0) | Self::Decade(0) => ("?".to_owned(), "Unknown year".to_owned()),
             Self::Year(year) | Self::Decade(year) => {
                 let decade = year / 10 * 10;
                 (format!("’{:02}", decade % 100), format!("{decade}s"))
             }
             Self::Letter(letter) => (letter.to_string(), letter.to_string()),
-        }
+            Self::Named(_) => return None,
+        })
     }
 }
 
@@ -176,8 +180,9 @@ impl Layout {
         let mut y = 0.0;
         for (section, start, end) in sections {
             if let Some(section) = section {
-                let (label, tip) = section.jump();
-                if jumps.last().is_none_or(|jump| jump.label != label) {
+                if let Some((label, tip)) = section.jump()
+                    && jumps.last().is_none_or(|jump| jump.label != label)
+                {
                     jumps.push(Jump { label, tip, top: y });
                 }
                 rows.push(Row::Heading(section.heading()));
@@ -311,7 +316,7 @@ pub const JUMP: f32 = 34.0;
 
 /// A grid with headings and, when there are enough sections, a jump index on
 /// its right. Takes the rest of `ui`. `metrics` should leave `JUMP` free when
-/// `key` can return sections.
+/// its sections have jump entries.
 pub fn sectioned(
     ui: &mut Ui,
     salt: &str,

@@ -15,7 +15,7 @@ use tagcast_player::{
     account::{Http, Track},
     audio::Snapshot,
     lyrics::{self, Line, Lyrics, Query},
-    transport::{Quality, Route},
+    transport::Route,
 };
 
 use super::{
@@ -28,6 +28,42 @@ use super::{
 };
 
 const NOW_QUEUE_ROW: f32 = 50.0;
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum SleepChoice {
+    Off,
+    Minutes(u8),
+    Album,
+}
+
+impl SleepChoice {
+    fn label(self) -> &'static str {
+        match self {
+            Self::Off => "Off",
+            Self::Minutes(15) => "15 minutes",
+            Self::Minutes(30) => "30 minutes",
+            Self::Minutes(_) => "60 minutes",
+            Self::Album => "After this album",
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum SleepTimer {
+    Off,
+    Timed { minutes: u8, at: Instant },
+    Album(u64),
+}
+
+impl SleepTimer {
+    fn choice(self) -> SleepChoice {
+        match self {
+            Self::Off => SleepChoice::Off,
+            Self::Timed { minutes, .. } => SleepChoice::Minutes(minutes),
+            Self::Album(_) => SleepChoice::Album,
+        }
+    }
+}
 
 pub(super) enum LyricsStatus {
     Loading,
@@ -187,6 +223,30 @@ pub(super) fn tint(cover: Option<Color32>, colors: Colors) -> Color32 {
         }
         share -= 0.04;
     }
+}
+
+fn now_metadata(year: u32, mime: &str, route: Option<Route>, accent: Color32) -> egui::Label {
+    let mut parts = vec!["NOW PLAYING".to_owned()];
+    if year > 0 {
+        parts.push(year.to_string());
+    }
+    let format = super::views::format_name(mime);
+    if !format.is_empty() {
+        parts.push(format);
+    }
+    if let Some(route) = route {
+        parts.push(match route {
+            Route::Direct(quality) => format!("Stream: {}", quality_label(quality)),
+            Route::Hls(quality) => format!("Stream: {} · HLS", quality_label(quality)),
+        });
+    }
+    egui::Label::new(
+        RichText::new(parts.join(" · "))
+            .font(strong(Size::MICRO))
+            .color(accent),
+    )
+    .wrap()
+    .selectable(false)
 }
 
 impl App {
@@ -406,10 +466,11 @@ impl App {
             ui.spacing_mut().item_spacing.x = 18.0;
             let side = (width * 0.45).clamp(96.0, cover_limit);
             let (cover, _) = ui.allocate_exact_size(Vec2::splat(side), Sense::hover());
-            let texture = self.catalog.as_ref().and_then(|catalog| {
-                let artwork = catalog
-                    .album_of(track)
-                    .map_or(track.artwork, |album| album.artwork);
+            let catalog = self.catalog.as_ref();
+            let album = catalog.and_then(|catalog| catalog.album_of(track));
+            let artwork = album.map_or(track.artwork, |album| album.artwork);
+            let year = album.map_or(track.year, |album| album.year);
+            let texture = catalog.and_then(|catalog| {
                 let size = ArtSize::album_detail(ui.ctx().pixels_per_point()).max(ArtSize::Grid);
                 self.art
                     .get(artwork, size, &catalog.library)
@@ -419,11 +480,12 @@ impl App {
             let text_width = (width - side - 18.0).max(1.0);
             ui.allocate_ui_with_layout(vec2(text_width, 0.0), Layout::top_down(Align::Min), |ui| {
                 ui.set_width(text_width);
-                ui.label(
-                    RichText::new("NOW PLAYING")
-                        .font(strong(Size::MICRO))
-                        .color(colors.accent_text),
-                );
+                ui.add(now_metadata(
+                    year,
+                    &track.mime,
+                    snapshot.route,
+                    colors.accent_text,
+                ));
                 ui.add(
                     egui::Label::new(
                         RichText::new(&track.title)
@@ -433,13 +495,14 @@ impl App {
                     .wrap(),
                 );
                 ui.add_space(4.0);
-                self.now_details(ui, track, album_name, snapshot, actions);
+                self.now_details(ui, track, album_name, actions);
             });
         });
     }
 
     fn now_header(&self, ui: &mut Ui, actions: &mut Vec<Action>) {
         let colors = theme::colors(ui.ctx());
+        let wrap_controls = self.queue.current.is_some() && ui.available_width() < 555.0;
         ui.horizontal(|ui| {
             if theme::pill(ui, Some(Icon::ChevronDown), "Back to library", false)
                 .on_hover_text(if cfg!(target_os = "macos") {
@@ -462,9 +525,45 @@ impl App {
                     ui.ctx()
                         .send_viewport_cmd(egui::ViewportCommand::Fullscreen(!fullscreen));
                 }
+                if !wrap_controls {
+                    self.now_controls(ui, actions);
+                }
             });
         });
+        if wrap_controls {
+            ui.with_layout(
+                Layout::right_to_left(Align::Center).with_main_wrap(true),
+                |ui| {
+                    self.now_controls(ui, actions);
+                },
+            );
+        }
         ui.add_space(12.0);
+    }
+
+    fn now_controls(&self, ui: &mut Ui, actions: &mut Vec<Action>) {
+        if self.queue.current.is_some() {
+            let mut choice = self.sleep_timer.choice();
+            egui::ComboBox::from_id_salt("sleep-timer")
+                .selected_text(format!("Sleep timer · {}", choice.label()))
+                .show_ui(ui, |ui| {
+                    for option in [
+                        SleepChoice::Off,
+                        SleepChoice::Minutes(15),
+                        SleepChoice::Minutes(30),
+                        SleepChoice::Minutes(60),
+                        SleepChoice::Album,
+                    ] {
+                        ui.selectable_value(&mut choice, option, option.label());
+                    }
+                });
+            if choice != self.sleep_timer.choice() {
+                actions.push(Action::SetSleepTimer(choice));
+            }
+        }
+        if self.radio.is_some() && theme::pill(ui, None, "Turn off radio", false).clicked() {
+            actions.push(Action::StopArtistRadio);
+        }
     }
 
     fn now_details(
@@ -472,14 +571,12 @@ impl App {
         ui: &mut Ui,
         track: &Track,
         album_name: &str,
-        snapshot: &Snapshot,
         actions: &mut Vec<Action>,
     ) {
         let colors = theme::colors(ui.ctx());
         let catalog = self.catalog.as_ref();
         let album = catalog.and_then(|c| c.album_of(track));
         let album_id = album.map(|a| a.id);
-        let year = album.map_or(track.year, |a| a.year);
         let artist_key = catalog
             .and_then(|c| c.artist_by_name(&track.artist, ArtistRole::Track))
             .map(|a| a.key.clone());
@@ -527,25 +624,6 @@ impl App {
         {
             actions.push(Action::Go(Page::Album(id)));
         }
-        ui.add_space(12.0);
-        ui.horizontal_wrapped(|ui| {
-            if year > 0 {
-                theme::tag(ui, &year.to_string());
-            }
-            let format = super::views::format_name(&track.mime);
-            if !format.is_empty() {
-                theme::tag(ui, &format);
-            }
-            let stream = match snapshot.route {
-                Some(Route::Direct(Quality::Original)) => "Stream: Original".to_owned(),
-                Some(Route::Direct(q)) => format!("Stream: {}", quality_label(q)),
-                Some(Route::Hls(q)) => format!("Stream: {} · HLS", quality_label(q)),
-                None => String::new(),
-            };
-            if !stream.is_empty() {
-                theme::tag(ui, &stream);
-            }
-        });
         ui.add_space(18.0);
         ui.horizontal(|ui| {
             let local = self.listening.tracks.contains(&track.id);
@@ -1003,7 +1081,11 @@ impl App {
             paint_icon(
                 painter,
                 Rect::from_center_size(marker, Vec2::splat(18.0)),
-                Icon::BarsStill,
+                if theme::has_playback_levels(ui.ctx()) {
+                    Icon::Bars
+                } else {
+                    Icon::BarsStill
+                },
                 colors.accent_text,
             );
         } else {
@@ -1158,6 +1240,36 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn now_metadata_wraps_and_aligns_as_noninteractive_text() {
+        use tagcast_player::transport::Quality;
+
+        let ctx = egui::Context::default();
+        theme::install(&ctx);
+        let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+            for (width, wraps) in [(300.0, false), (125.0, true)] {
+                ui.allocate_ui_with_layout(vec2(width, 0.0), Layout::top_down(Align::Min), |ui| {
+                    ui.set_width(width);
+                    let (origin, text, response) = now_metadata(
+                        2007,
+                        "audio/flac",
+                        Some(Route::Direct(Quality::Original)),
+                        Color32::WHITE,
+                    )
+                    .layout_in_ui(ui);
+                    let title = ui.label("Walk Right Back");
+                    assert_eq!(text.text(), "NOW PLAYING · 2007 · FLAC · Stream: Original");
+                    assert_eq!(text.rows.len() > 1, wraps);
+                    assert_eq!(origin.x, title.rect.left());
+                    assert!(text.rows.iter().all(|row| row.pos.x == 0.0));
+                    assert!(!response.sense.senses_click());
+                    assert!(!response.sense.senses_drag());
+                });
+            }
+        });
+        output.textures_delta.clear();
+    }
 
     #[test]
     fn lyrics_get_more_room_on_taller_pages() {

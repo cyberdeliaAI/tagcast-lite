@@ -1,5 +1,33 @@
 # Changelog
 
+## 0.8.0
+
+Artist radio, a sleep timer and sound controls, plus more ways to explore your library.
+
+### Playback
+
+- **Artist radio.** Start a continuous mix from an artist’s **Similar** tab. Lite mixes songs from one of that artist’s albums with recommendations from your library and refills the queue as you listen. **Turn off radio** stops adding songs and keeps the existing queue.
+- **Sleep timer.** Pause after 15, 30 or 60 minutes, or at the end of the current album. The timer sits beside the full-screen control in **Now playing**.
+- **Equalizer and ReplayGain.** Open **Settings → Playback → Sound** for a ten-band equalizer, six built-in presets and AutoEQ preset import. Optional ReplayGain uses the loudness values stored by iBroadcast to level playback volume.
+- **iBroadcast listening history.** Turn on **Record played tracks** in Playback settings to send one play to iBroadcast after more than ten seconds of listening. The setting is off by default and saved per account.
+
+### Library and discovery
+
+- **Home.** Find five-star albums, recommendations based on recently played albums, and shortcuts to genres and release years from your recent listening. Refresh the recommendations to see a different selection from your library.
+- **Similar artists.** Choose the recommendation source in **Settings → Discovery**. Shared genres is available by default. Saving a Last.fm API key makes Last.fm Pro the default, with the option to switch back to Shared genres. The same choice drives artist radio.
+- **Compilations.** Open **Compilations** below **Albums** in the sidebar for records credited to **Various Artists**.
+- **Artist discographies.** The **Albums** tab groups an artist’s own releases under **As album artist** and releases with their credited tracks under **Appears on**. Both sections follow the selected sort order.
+- **Search results.** Play or shuffle the songs from a search. The buttons show how many results are included, up to 1,000.
+
+### Interface and fixes
+
+- **Now playing and the player bar.** The bars in the sidebar and beside the playing song respond to the audio and stay still with Reduce motion enabled. Release year, format and stream quality appear as a text line above the title. Favourite and Add to playlist sit beside the playback controls, leaving more room for the title. Add to playlist now has its own icon.
+- **Settings and buttons.** Settings keeps the same size between sections and scrolls when needed. Buttons have less rounded corners and a little more spacing across the app.
+- **Album and playlist pages.** **About this album** is easier to spot, and related covers and **Show all** have space beside the scrollbar. Playlist covers load at a resolution suited to their display size.
+- **iBroadcast sign-in.** **Open iBroadcast** now uses the prefilled verification link even when the code in the link is lowercase. The displayed code remains available to copy or enter manually. ([#21](https://github.com/cyberdeliaAI/tagcast-lite/issues/21))
+- **Windows taskbar icon.** The Windows executable now includes the Tagcast Lite icon. ([#15](https://github.com/cyberdeliaAI/tagcast-lite/issues/15))
+- **In-app updates.** Lite prompts you to wait if you try to add songs to a playlist during update installation.
+
 ## 0.7.1
 
 Add songs to playlists from more places and load lyrics when an LRCLIB search returns too much data.

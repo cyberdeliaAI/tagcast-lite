@@ -142,6 +142,13 @@ impl MediaRequest {
         })
     }
 
+    pub(crate) fn replay_gain(&self) -> Option<f64> {
+        match &self.location {
+            Location::Native { track, .. } => track.replay_gain,
+            Location::Fixture(_) => None,
+        }
+    }
+
     fn get(
         &self,
         stop: &CancellationToken,

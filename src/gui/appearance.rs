@@ -19,14 +19,9 @@ use super::{
 
 const MAX_CUSTOM: usize = 20;
 pub(super) const REPOSITORY: &str = "https://github.com/cyberdeliaAI/tagcast-lite";
-/// The dialog keeps its width and top edge; its height follows the section's
-/// content between these limits.
-const WIDTH: f32 = 680.0;
-const HEIGHT: f32 = 480.0;
-const MIN_HEIGHT: f32 = 360.0;
-const MAX_HEIGHT: f32 = 580.0;
-/// The space above and below the scrolling content: margin, title row and gaps.
-const CHROME: f32 = 14.0 + 32.0 + 10.0;
+/// All sections share a size, capped by the available window.
+const WIDTH: f32 = 1040.0;
+const HEIGHT: f32 = 560.0;
 const RAIL: f32 = 176.0;
 /// Room beside the content for the floating scroll bar.
 const GUTTER: f32 = 14.0;
@@ -238,9 +233,12 @@ pub struct SettingsState<'a> {
     pub quality: Quality,
     pub premium: bool,
     pub gapless: bool,
+    pub report_plays: bool,
+    pub can_report_plays: bool,
     /// Lyrics from LRCLIB in Now playing.
     pub lyrics: bool,
     pub background_info: bool,
+    pub shared_genres_only: bool,
     pub signed_in: bool,
     pub playlist_edits: bool,
     pub loading: bool,
@@ -268,6 +266,7 @@ impl SettingsState<'_> {
 pub struct SettingsWindow {
     pub open: bool,
     section: Section,
+    sound: super::sound::Panel,
     lastfm_draft: String,
     lastfm_configured: Option<bool>,
     lastfm_feedback: Option<&'static str>,
@@ -275,8 +274,6 @@ pub struct SettingsWindow {
     confirm_delete: bool,
     confirm_sign_out: bool,
     release_notes: bool,
-    /// How tall each section's content was last time, to fit the dialog to it.
-    heights: std::collections::HashMap<&'static str, f32>,
     /// Pasted JSON while importing a theme, and why it couldn't be read.
     import: Option<(String, Option<&'static str>)>,
     /// When the selected theme was last copied as JSON.
@@ -284,6 +281,12 @@ pub struct SettingsWindow {
 }
 
 impl SettingsWindow {
+    pub fn with_sound(settings: tagcast_player::audio::sound::Settings) -> Self {
+        let mut window = Self::default();
+        window.sound.settings = settings;
+        window
+    }
+
     pub fn open(&mut self, section: Section) {
         self.section = section;
         self.open = true;
@@ -323,13 +326,47 @@ impl SettingsWindow {
             );
             ui.add_space(6.0);
         });
-        caption(ui, "LAST.FM PRO · OPTIONAL");
         let configured = *self
             .lastfm_configured
             .get_or_insert_with(super::discovery::has_key);
+        let lastfm = super::discovery::use_lastfm(configured, state.shared_genres_only);
+        caption(ui, "SIMILAR ARTISTS");
+        card(ui, |ui| {
+            let detail = "Opening Similar uses this source for album suggestions and artist radio.";
+            row(
+                ui,
+                "Recommendation source",
+                Some((detail, colors.muted)),
+                |ui| {
+                    if configured {
+                        egui::ComboBox::from_id_salt("recommendation-source")
+                            .selected_text(if lastfm {
+                                "Last.fm Pro"
+                            } else {
+                                "Shared genres"
+                            })
+                            .show_ui(ui, |ui| {
+                                if ui.selectable_label(lastfm, "Last.fm Pro").clicked() {
+                                    actions.push(Action::SetSharedGenresOnly(false));
+                                }
+                                if ui.selectable_label(!lastfm, "Shared genres").clicked() {
+                                    actions.push(Action::SetSharedGenresOnly(true));
+                                }
+                            });
+                    } else {
+                        ui.label("Shared genres");
+                    }
+                },
+            );
+        });
+        caption(ui, "LAST.FM PRO · OPTIONAL");
         card(ui, |ui| {
             ui.add_space(14.0);
-            ui.label(RichText::new("Save your API key to show Last.fm Pro in the Similar tab. Choosing it sends the artist’s name to Last.fm.").font(regular(Size::SMALL)).color(colors.muted));
+            ui.label(
+                RichText::new("Save your API key to use Last.fm Pro when opening Similar. That sends the artist’s name to Last.fm.")
+                    .font(regular(Size::SMALL))
+                    .color(colors.muted),
+            );
             ui.add_space(10.0);
             let hint = if configured {
                 "Replace saved API key"
@@ -398,19 +435,8 @@ impl SettingsWindow {
         let colors = theme::colors(ctx);
         let editing = self.draft.is_some();
         let screen = ctx.content_rect().size();
-        let tallest = MAX_HEIGHT.min(screen.y - 32.0);
-        let key = if editing {
-            "theme editor"
-        } else {
-            self.section.label()
-        };
-        let wanted = self.heights.get(key).copied().unwrap_or(HEIGHT);
-        let size = vec2(
-            WIDTH.min(screen.x - 32.0),
-            wanted.clamp(MIN_HEIGHT.min(tallest), tallest),
-        );
-        // The top edge stays put when a section is taller or shorter.
-        let top = ((screen.y - tallest) / 2.0).max(16.0);
+        let size = vec2(WIDTH.min(screen.x - 32.0), HEIGHT.min(screen.y - 32.0));
+        let top = (screen.y - size.y) / 2.0;
         let frame = egui::Frame::new()
             .fill(colors.bg)
             .stroke(Stroke::new(1.0, colors.line))
@@ -454,13 +480,7 @@ impl SettingsWindow {
                         .max_rect(body)
                         .layout(Layout::top_down(Align::Min)),
                 );
-                let content;
-                (changed, closed, content) = self.body(&mut main, preferences, &state, actions);
-                let height = CHROME + content + if editing { FOOTER } else { 0.0 };
-                if (self.heights.get(key).copied().unwrap_or(0.0) - height).abs() > 1.0 {
-                    self.heights.insert(key, height);
-                    ui.ctx().request_repaint();
-                }
+                (changed, closed) = self.body(&mut main, preferences, &state, actions);
             });
         if changed {
             preferences.apply(ctx);
@@ -471,6 +491,7 @@ impl SettingsWindow {
         } else if closed || dismissed {
             self.open = false;
             self.lastfm_draft.clear();
+            self.sound.close_import();
             self.lastfm_configured = None;
             self.lastfm_feedback = None;
             self.draft = None;
@@ -506,15 +527,14 @@ impl SettingsWindow {
         }
     }
 
-    /// Returns whether the appearance changed, whether the window was closed,
-    /// and how tall the content is.
+    /// Returns whether the appearance changed and whether the window was closed.
     fn body(
         &mut self,
         ui: &mut Ui,
         preferences: &mut Preferences,
         state: &SettingsState<'_>,
         actions: &mut Vec<Action>,
-    ) -> (bool, bool, f32) {
+    ) -> (bool, bool) {
         let colors = theme::colors(ui.ctx());
         let editing = self.draft.is_some();
         let (mut changed, mut closed, mut back) = (false, false, false);
@@ -548,7 +568,7 @@ impl SettingsWindow {
         });
         ui.add_space(10.0);
         let footer = if editing { FOOTER } else { 0.0 };
-        let content = egui::ScrollArea::vertical()
+        egui::ScrollArea::vertical()
             .id_salt(if editing {
                 "theme-editor"
             } else {
@@ -562,7 +582,18 @@ impl SettingsWindow {
                     editor(ui, draft);
                 } else {
                     match self.section {
-                        Section::Playback => playback(ui, state, actions),
+                        Section::Playback => {
+                            if ui.available_width() >= 790.0 {
+                                ui.columns(2, |columns| {
+                                    playback(&mut columns[0], state, actions);
+                                    self.sound.draw(&mut columns[1], actions);
+                                });
+                            } else {
+                                playback(ui, state, actions);
+                                ui.add_space(16.0);
+                                self.sound.draw(ui, actions);
+                            }
+                        }
                         Section::Discovery => self.discovery(ui, state, actions),
                         Section::Appearance => changed |= self.appearance(ui, preferences),
                         Section::Account => closed |= self.account(ui, state, actions),
@@ -571,13 +602,11 @@ impl SettingsWindow {
                     }
                 }
                 ui.add_space(18.0);
-            })
-            .content_size
-            .y;
+            });
         if editing {
             changed |= self.editor_footer(ui, preferences, back);
         }
-        (changed, closed, content)
+        (changed, closed)
     }
 
     fn appearance(&mut self, ui: &mut Ui, preferences: &mut Preferences) -> bool {
@@ -617,7 +646,7 @@ impl SettingsWindow {
             };
             let detail = format!(
                 "Covers appear at once, lyrics jump to the current line and the playing \
-                 song shows a still speaker. {system}"
+                 song shows still bars. {system}"
             );
             row(ui, "Reduce motion", Some((&detail, colors.muted)), |ui| {
                 changed |= theme::segmented_named(
@@ -1100,6 +1129,28 @@ fn playback(ui: &mut Ui, state: &SettingsState<'_>, actions: &mut Vec<Action>) {
                 actions.push(Action::ToggleGapless);
             }
         });
+    });
+
+    caption(ui, "LISTENING HISTORY");
+    card(ui, |ui| {
+        let detail = if state.can_report_plays {
+            "Sends one play to iBroadcast after more than ten seconds of listening."
+        } else {
+            "Available after you sign in and load your library."
+        };
+        row(
+            ui,
+            "Record played tracks",
+            Some((detail, colors.muted)),
+            |ui| {
+                ui.add_enabled_ui(state.can_report_plays, |ui| {
+                    let mut enabled = state.report_plays;
+                    if theme::toggle(ui, &mut enabled, "Record played tracks").changed() {
+                        actions.push(Action::SetReportPlays(enabled));
+                    }
+                });
+            },
+        );
     });
 
     caption(ui, "NOW PLAYING");
@@ -2123,8 +2174,11 @@ mod tests {
                     quality: Quality::Original,
                     premium: true,
                     gapless: false,
+                    report_plays: false,
+                    can_report_plays: signed_in,
                     lyrics: false,
                     background_info: false,
+                    shared_genres_only: false,
                     signed_in,
                     playlist_edits: false,
                     loading: false,
@@ -2140,8 +2194,16 @@ mod tests {
 
         /// Draws one frame and returns its actions and every named widget.
         fn frame(&mut self, events: Vec<egui::Event>) -> (Vec<Action>, Vec<(String, Rect)>) {
+            self.frame_at(vec2(1200.0, 780.0), events)
+        }
+
+        fn frame_at(
+            &mut self,
+            size: Vec2,
+            events: Vec<egui::Event>,
+        ) -> (Vec<Action>, Vec<(String, Rect)>) {
             let input = egui::RawInput {
-                screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(1200.0, 780.0))),
+                screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), size)),
                 events,
                 ..Default::default()
             };
@@ -2219,6 +2281,29 @@ mod tests {
             self.frame(vec![egui::Event::PointerMoved(pos)]);
             self.frame(vec![button(true)]);
             self.frame(vec![button(false)]).0
+        }
+    }
+
+    #[test]
+    fn settings_keep_the_same_bounds_across_sections() {
+        for size in [vec2(1200.0, 780.0), vec2(820.0, 540.0)] {
+            let mut dialog = Dialog::new(Section::Playback, true);
+            let area = |dialog: &Dialog| {
+                dialog
+                    .ctx
+                    .memory(|m| m.area_rect(egui::Id::unique("settings")))
+                    .unwrap()
+            };
+            dialog.frame_at(size, Vec::new());
+            dialog.frame_at(size, Vec::new());
+            let expected = area(&dialog);
+            assert!(Rect::from_min_size(pos2(0.0, 0.0), size).contains_rect(expected));
+            for section in Section::ALL {
+                dialog.window.open(section);
+                dialog.frame_at(size, Vec::new());
+                dialog.frame_at(size, Vec::new());
+                assert_eq!(area(&dialog), expected, "{}", section.label());
+            }
         }
     }
 
@@ -2471,8 +2556,11 @@ mod tests {
             quality: Quality::Original,
             premium: false,
             gapless: false,
+            report_plays: false,
+            can_report_plays: false,
             lyrics: false,
             background_info: false,
+            shared_genres_only: false,
             signed_in: true,
             playlist_edits: false,
             loading: false,

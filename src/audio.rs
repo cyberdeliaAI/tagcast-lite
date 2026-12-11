@@ -31,7 +31,32 @@ use crate::{
     transport::{Input, MediaRequest, Quality, Route, open},
 };
 
+pub mod sound;
+
 type Frame = [f32; 2];
+pub const PLAYBACK_LEVELS: usize = 9;
+
+/// Recent stereo RMS levels, sampled from the PCM sent to the output.
+#[derive(Default)]
+struct PlaybackMeter {
+    levels: [f32; PLAYBACK_LEVELS],
+    energy: f32,
+    frames: u32,
+}
+
+impl PlaybackMeter {
+    fn push(&mut self, [left, right]: Frame, window: u32) {
+        self.energy += (left * left + right * right) * 0.5;
+        self.frames += 1;
+        if self.frames >= window {
+            let rms = (self.energy / self.frames as f32).sqrt();
+            self.levels.rotate_left(1);
+            self.levels[PLAYBACK_LEVELS - 1] = if rms.is_finite() { rms.min(1.0) } else { 0.0 };
+            self.energy = 0.0;
+            self.frames = 0;
+        }
+    }
+}
 const TICK: Duration = Duration::from_millis(5);
 const CONVERT_BLOCK: usize = 512;
 const GAPLESS_LOOKAHEAD_SECONDS: f64 = 25.0;
@@ -67,6 +92,7 @@ pub struct Snapshot {
     pub device_error: bool,
     pub track_key: u64,
     pub gapless_transition: bool,
+    pub playback_levels: [f32; PLAYBACK_LEVELS],
 }
 
 /// The names of the audio outputs the system offers, for choosing one.
@@ -107,6 +133,8 @@ struct OutputState {
     first_audio: Option<Instant>,
     recoveries: usize,
     volume: f32,
+    sound: sound::Processor,
+    meter: PlaybackMeter,
     eof: bool,
     priming: bool,
     device_error: bool,
@@ -120,6 +148,7 @@ pub const SCOPE: usize = 2048;
 struct Boundary {
     key: u64,
     duration: Option<f64>,
+    replay_gain: Option<f64>,
     remaining: usize,
 }
 
@@ -144,6 +173,8 @@ impl Output {
             first_audio: None,
             recoveries: 0,
             volume: 0.8,
+            sound: sound::Processor::new(rate),
+            meter: PlaybackMeter::default(),
             eof: false,
             priming: true,
             device_error: false,
@@ -200,6 +231,7 @@ impl Output {
             device_error: state.device_error,
             track_key: state.track_key,
             gapless_transition: state.gapless_transition,
+            playback_levels: state.meter.levels,
         }
     }
 
@@ -217,6 +249,18 @@ impl Output {
             state.volume = volume.clamp(0.0, 1.0);
         }
         state.volume
+    }
+
+    pub fn set_sound(&self, settings: &sound::Settings) {
+        let config = sound::Config::new(settings, self.rate);
+        self.state.lock().unwrap().sound.set(config);
+    }
+
+    pub fn update_replay_gain(&self, key: u64, gain: Option<f64>) {
+        let mut state = self.state.lock().unwrap();
+        if state.track_key == key {
+            state.sound.continue_track(gain);
+        }
     }
 
     pub fn adjust_volume(&self, amount: f32) -> f32 {
@@ -240,6 +284,8 @@ impl Output {
         state.boundary = None;
         state.gapless_transition = false;
         state.frames.clear();
+        state.sound.start_track(None);
+        state.meter = PlaybackMeter::default();
         state.played_frames = 0;
         state.source_rate = None;
         state.source_bits = None;
@@ -307,6 +353,7 @@ impl Output {
         state.boundary = Some(Boundary {
             key: plan.key,
             duration,
+            replay_gain: plan.request.replay_gain(),
             remaining: state.frames.len() + tail,
         });
         state.frames.extend(&frames[..n]);
@@ -343,8 +390,18 @@ impl Output {
             if let Some(boundary) = &mut state.boundary {
                 boundary.remaining -= old_count;
             }
+            let gain_change = state.boundary.as_ref().map(|boundary| boundary.replay_gain);
+            let meter_window = (self.rate / 150).max(1);
             for index in 0..count {
-                let [left, right] = state.frames.pop_front().unwrap();
+                if index == old_count
+                    && let Some(gain) = gain_change
+                {
+                    state.sound.continue_track(gain);
+                }
+                let frame = state.frames.pop_front().unwrap();
+                let [left, right] = state.sound.process(frame);
+                // Keep the indicator meaningful with the desktop volume low or muted.
+                state.meter.push([left, right], meter_window);
                 write(index, [left * state.volume, right * state.volume]);
                 if let Some(scope) = &mut state.scope {
                     if scope.len() == SCOPE {
@@ -587,6 +644,9 @@ impl Player {
             Phase::Buffering,
             duration,
         );
+        self.output.for_epoch(self.epoch, |state| {
+            state.sound.start_track(request.replay_gain());
+        });
         let _ = self.jobs.send(Job {
             epoch: self.epoch,
             request,
@@ -1296,6 +1356,20 @@ mod tests {
         assert_eq!(out.snapshot().position, 2.0 / 48_000.0);
         assert_eq!(samples[..3], [[0.2, 0.2]; 3]);
         assert_eq!(samples[3..], [[0.4, 0.4]; 2]);
+    }
+
+    #[test]
+    fn playback_meter_follows_rendered_stereo_levels() {
+        let out = Output::new(48_000);
+        out.reset(1, 10, 0.0, false, Phase::Playing, None);
+        out.for_epoch(1, |state| state.priming = false);
+        assert_eq!(out.push(1, &[[0.0; 2]; 320]), 320);
+        assert_eq!(out.push(1, &[[0.5, -0.5]; 320]), 320);
+        let mut frames = [[0.0; 2]; 640];
+        assert_eq!(out.render_fixture(&mut frames), 640);
+        assert_eq!(out.snapshot().playback_levels[7..], [0.0, 0.5]);
+        out.reset(2, 11, 0.0, false, Phase::Buffering, None);
+        assert_eq!(out.snapshot().playback_levels, [0.0; PLAYBACK_LEVELS]);
     }
 
     #[test]

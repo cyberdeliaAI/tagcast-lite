@@ -301,6 +301,7 @@ pub enum BrowseKind {
 
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
 pub enum BrowseGroup {
+    Compilations,
     Genre(String),
     Tag(String),
     Year(u32),
@@ -413,12 +414,27 @@ pub struct PlaylistDetail {
     pub covers: Vec<u64>,
 }
 
+#[derive(Debug, PartialEq, Eq)]
+pub struct DiscographyAlbums {
+    pub albums: Vec<usize>,
+    pub album_artist_count: usize,
+}
+
 struct DiscographyOrder {
     artist: usize,
-    role: ArtistRole,
     sort: AlbumSort,
     reversed: bool,
-    albums: Arc<Vec<usize>>,
+    albums: Arc<DiscographyAlbums>,
+}
+
+pub struct HomeRecommendation {
+    pub seed: usize,
+    pub albums: Vec<usize>,
+}
+
+struct CachedHomeRecommendation {
+    recent: Vec<usize>,
+    recommendation: Option<Arc<HomeRecommendation>>,
 }
 
 struct FilteredSongs {
@@ -439,6 +455,7 @@ pub struct Catalog {
     groups: HashMap<BrowseKind, Vec<GroupSummary>>,
     pub albums: Vec<Album>,
     pub album_index: HashMap<u64, usize>,
+    compilation_slots: HashSet<usize>,
     set_by_track: HashMap<u64, usize>,
     genre_labels: Vec<String>,
     tag_labels: Vec<String>,
@@ -447,6 +464,7 @@ pub struct Catalog {
     artist_counts: [usize; 2],
     pub total_seconds: f64,
     discography: Option<DiscographyOrder>,
+    home_recommendation: Option<CachedHomeRecommendation>,
     album_orders: HashMap<(AlbumSort, bool), Arc<Vec<usize>>>,
     song_orders: HashMap<(SongSort, bool), Arc<Vec<usize>>>,
     filtered_songs: Option<FilteredSongs>,
@@ -553,7 +571,8 @@ impl Catalog {
                 album_index.entry(source).or_insert(slot);
             }
         }
-        for album in &mut albums {
+        let mut compilation_slots = HashSet::new();
+        for (slot, album) in albums.iter_mut().enumerate() {
             let tracks = &library.tracks;
             if album.discs.is_empty() {
                 album
@@ -592,6 +611,9 @@ impl Catalog {
                 .and_then(|ids| ids.first())
             {
                 album.artist = library.artist_name(id).to_owned();
+                if album.artist.trim().eq_ignore_ascii_case("Various Artists") {
+                    compilation_slots.insert(slot);
+                }
             }
             album.sort_artist = sort_key(&album.artist, ignore_the);
             album.sort_name = sort_key(&album.name, ignore_the);
@@ -712,12 +734,14 @@ impl Catalog {
             groups: HashMap::new(),
             albums,
             album_index,
+            compilation_slots,
             set_by_track,
             artists,
             artist_index,
             artist_counts,
             total_seconds,
             discography: None,
+            home_recommendation: None,
             album_orders: HashMap::new(),
             song_orders: HashMap::new(),
             filtered_songs: None,
@@ -799,11 +823,19 @@ impl Catalog {
             .iter()
             .flat_map(|&i| self.albums[i].genre_indices.iter().copied())
             .collect();
+        self.albums_with_shared_genres(&genres, |index, _| !own.contains(&index))
+    }
+
+    fn albums_with_shared_genres(
+        &self,
+        genres: &HashSet<usize>,
+        include: impl Fn(usize, &Album) -> bool,
+    ) -> Vec<(usize, String)> {
         let mut matches: Vec<_> = self
             .albums
             .iter()
             .enumerate()
-            .filter(|(i, _)| !own.contains(i))
+            .filter(|(i, album)| include(*i, album))
             .filter_map(|(i, a)| {
                 let shared = a
                     .genre_indices
@@ -961,8 +993,13 @@ impl Catalog {
         })
     }
 
+    pub fn compilation_count(&self) -> usize {
+        self.compilation_slots.len()
+    }
+
     pub fn group_album_slots(&self, group: &BrowseGroup) -> HashSet<usize> {
         let ids = match group {
+            BrowseGroup::Compilations => return self.compilation_slots.clone(),
             BrowseGroup::Genre(label) => self.library.genres.get(label),
             BrowseGroup::Tag(label) => self.library.tags.get(label),
             BrowseGroup::Year(year) => {
@@ -1117,6 +1154,67 @@ impl Catalog {
         albums
     }
 
+    /// Cache Home's local suggestions for the current recent albums.
+    pub fn home_recommendation(
+        &mut self,
+        recent: &[usize],
+        refresh: bool,
+    ) -> Option<Arc<HomeRecommendation>> {
+        let previous = self
+            .home_recommendation
+            .as_ref()
+            .filter(|cache| cache.recent == recent);
+        if !refresh && let Some(cache) = previous {
+            return cache.recommendation.clone();
+        }
+        let previous = previous.and_then(|cache| cache.recommendation.as_deref());
+        let start = previous
+            .and_then(|row| recent.iter().position(|&slot| slot == row.seed))
+            .map_or(0, |index| index + 1);
+        let recommendation = recent
+            .iter()
+            .cycle()
+            .skip(start)
+            .take(recent.len())
+            .find_map(|&seed| {
+                let album = &self.albums[seed];
+                let genres = album.genre_indices.iter().copied().collect();
+                if album.genre_indices.is_empty() {
+                    return None;
+                }
+                let mut albums: Vec<_> = self
+                    .albums_with_shared_genres(&genres, |index, candidate| {
+                        !recent.contains(&index) && candidate.sort_artist != album.sort_artist
+                    })
+                    .into_iter()
+                    .map(|(index, _)| index)
+                    .collect();
+                if let Some(previous) = previous.filter(|row| row.seed == seed)
+                    && let Some(first) = albums
+                        .iter()
+                        .position(|index| Some(index) == previous.albums.first())
+                {
+                    let next = (first + 1) % albums.len();
+                    albums.rotate_left(next);
+                }
+                (!albums.is_empty()).then_some(Arc::new(HomeRecommendation { seed, albums }))
+            });
+        self.home_recommendation = Some(CachedHomeRecommendation {
+            recent: recent.to_vec(),
+            recommendation: recommendation.clone(),
+        });
+        recommendation
+    }
+
+    pub fn five_star_albums(&mut self, limit: usize) -> Vec<usize> {
+        self.album_order(AlbumSort::Rating, false)
+            .iter()
+            .copied()
+            .take_while(|&index| self.albums[index].rating() == 5)
+            .take(limit)
+            .collect()
+    }
+
     /// The newest uploads first. Albums without an upload date are left out.
     pub fn recently_added(&mut self, limit: usize) -> Vec<usize> {
         let order = self.album_order(AlbumSort::Added, false);
@@ -1135,36 +1233,56 @@ impl Catalog {
         picks
     }
 
-    /// Cache only the open discography. Library replacement also replaces the indices.
+    /// Cache the open discography. Album credits take precedence over song credits.
     pub fn discography_order(
         &mut self,
         key: &str,
-        role: ArtistRole,
         sort: AlbumSort,
         reversed: bool,
         reshuffle: bool,
-    ) -> Option<Arc<Vec<usize>>> {
+    ) -> Option<Arc<DiscographyAlbums>> {
         let artist = *self.artist_index.get(key)?;
-        let previous = self.discography.as_ref().filter(|order| {
-            (order.artist, order.role, order.sort, order.reversed) == (artist, role, sort, reversed)
-        });
+        let previous = self
+            .discography
+            .as_ref()
+            .filter(|order| (order.artist, order.sort, order.reversed) == (artist, sort, reversed));
         if let Some(previous) = previous
             && !reshuffle
         {
             return Some(previous.albums.clone());
         }
-        let mut albums = self.artists[artist].credits(role)?.albums.clone();
-        sort_albums(&self.albums, &mut albums, sort, reversed);
-        if sort == AlbumSort::Random
-            && albums.len() > 1
-            && previous.is_some_and(|p| *p.albums == albums)
-        {
-            albums.swap(0, 1);
+
+        let credits = &self.artists[artist].credits;
+        let mut albums = credits[ArtistRole::Album as usize].albums.clone();
+        let album_artist_count = albums.len();
+        let own: HashSet<_> = albums.iter().copied().collect();
+        albums.extend(
+            credits[ArtistRole::Track as usize]
+                .albums
+                .iter()
+                .copied()
+                .filter(|album| !own.contains(album)),
+        );
+        let (credited, appearances) = albums.split_at_mut(album_artist_count);
+        sort_albums(&self.albums, credited, sort, reversed);
+        sort_albums(&self.albums, appearances, sort, reversed);
+        if sort == AlbumSort::Random && previous.is_some_and(|p| p.albums.albums == albums) {
+            let start = if album_artist_count >= 2 {
+                0
+            } else {
+                album_artist_count
+            };
+            if albums.len() - start >= 2 {
+                albums.swap(start, start + 1);
+            }
         }
-        let albums = Arc::new(albums);
+
+        let albums = Arc::new(DiscographyAlbums {
+            albums,
+            album_artist_count,
+        });
         self.discography = Some(DiscographyOrder {
             artist,
-            role,
             sort,
             reversed,
             albums: albums.clone(),
@@ -1587,7 +1705,6 @@ mod tests {
             json!({"title":"Other song", "album_id":90, "artist_id":9, "file":"/128/a/901"});
         let mut catalog = Catalog::new(Library::parse(&raw).unwrap());
         let global = catalog.album_order(AlbumSort::Random, false);
-        let role = ArtistRole::Album;
         let key = "an artist";
         for (sort, first) in [
             (AlbumSort::Title, 30),
@@ -1595,25 +1712,22 @@ mod tests {
             (AlbumSort::Added, 30),
             (AlbumSort::Rating, 30),
         ] {
-            let forward = catalog
-                .discography_order(key, role, sort, false, false)
-                .unwrap();
-            let reverse = catalog
-                .discography_order(key, role, sort, true, false)
-                .unwrap();
-            assert_eq!(forward.len(), 2);
-            assert_eq!(catalog.albums[forward[0]].id, first);
-            assert_eq!(forward[0], reverse[1]);
+            let forward = catalog.discography_order(key, sort, false, false).unwrap();
+            let reverse = catalog.discography_order(key, sort, true, false).unwrap();
+            assert_eq!(forward.album_artist_count, 2);
+            assert_eq!(forward.albums.len(), 2);
+            assert_eq!(catalog.albums[forward.albums[0]].id, first);
+            assert_eq!(forward.albums[0], reverse.albums[1]);
         }
         let first = catalog
-            .discography_order(key, role, AlbumSort::Random, false, false)
+            .discography_order(key, AlbumSort::Random, false, false)
             .unwrap();
         let same = catalog
-            .discography_order(key, role, AlbumSort::Random, false, false)
+            .discography_order(key, AlbumSort::Random, false, false)
             .unwrap();
         assert!(Arc::ptr_eq(&first, &same));
         let next = catalog
-            .discography_order(key, role, AlbumSort::Random, false, true)
+            .discography_order(key, AlbumSort::Random, false, true)
             .unwrap();
         assert_ne!(first, next);
         assert!(Arc::ptr_eq(
@@ -1621,9 +1735,9 @@ mod tests {
             &catalog.album_order(AlbumSort::Random, false)
         ));
         let other = catalog
-            .discography_order("other artist", role, AlbumSort::Year, false, false)
+            .discography_order("other artist", AlbumSort::Year, false, false)
             .unwrap();
-        assert_eq!(&**other, &[catalog.album_index[&90]]);
+        assert_eq!(other.albums, [catalog.album_index[&90]]);
     }
 
     #[test]
@@ -1749,6 +1863,39 @@ mod tests {
     }
 
     #[test]
+    fn compilations_use_the_primary_album_credit_and_count_combined_discs_once() {
+        let mut raw = two_discs();
+        raw["combine_sets"] = json!(true);
+        let library = &mut raw["library"];
+        library["artists"]["2"] = json!({"name":"A Guest"});
+        library["artists"]["3"] = json!({"name":"Various Artists"});
+        library["albums"]["90"] = json!({
+            "name":"Various Artists Box", "artist_id":0, "tracks":[101,102,201,202],
+        });
+        library["albums"]["30"] = json!({"name":"Label Sampler", "artist_id":3});
+        library["albums"]["40"] = json!({
+            "name":"Guest Appearances", "artist_id":1, "artists_additional":[{"artist_id":3}],
+        });
+        library["albums"]["50"] = json!({"name":"Missing Album Artist"});
+        for (id, album, artist) in [(301, 30, 2), (401, 40, 2), (501, 50, 1), (502, 50, 2)] {
+            library["tracks"][id.to_string()] = json!({
+                "title":"Song", "artist_id":artist, "album_id":album, "file":format!("/128/a/{id}"),
+            });
+        }
+        let catalog = Catalog::new(Library::parse(&raw).unwrap());
+        assert_eq!(catalog.compilation_count(), 2);
+        assert_eq!(
+            catalog.group_album_slots(&BrowseGroup::Compilations),
+            HashSet::from([catalog.album_index[&30], catalog.album_index[&90]])
+        );
+        assert_eq!(catalog.album_index[&20], catalog.album_index[&90]);
+        assert_eq!(
+            catalog.albums[catalog.album_index[&50]].artist,
+            "Various Artists"
+        );
+    }
+
+    #[test]
     fn native_container_keeps_one_cover_with_or_without_source_rows() {
         for keep_sources in [true, false] {
             let mut raw = two_discs();
@@ -1864,6 +2011,20 @@ mod tests {
         }))
         .unwrap();
         Catalog::new(library)
+    }
+
+    #[test]
+    fn home_recommends_related_unplayed_albums_and_uses_native_ratings() {
+        let mut catalog = sample();
+        let cure = catalog.album_index[&10];
+        let bjork = catalog.album_index[&20];
+        let recommendation = catalog.home_recommendation(&[cure], false).unwrap();
+        assert_eq!(recommendation.seed, cure);
+        assert_eq!(recommendation.albums, [bjork]);
+        let cached = catalog.home_recommendation(&[cure], false).unwrap();
+        assert!(Arc::ptr_eq(&recommendation, &cached));
+        assert!(catalog.home_recommendation(&[cure, bjork], false).is_none());
+        assert_eq!(catalog.five_star_albums(12), [bjork]);
     }
 
     #[test]
@@ -2255,7 +2416,20 @@ mod tests {
         let mut library: Library =
             serde_json::from_value(serde_json::to_value(library).unwrap()).unwrap();
         library.prepare();
-        let catalog = Catalog::new(library);
+        let mut catalog = Catalog::new(library);
+        let discography = catalog
+            .discography_order("both roles", AlbumSort::Title, false, false)
+            .unwrap();
+        assert_eq!(discography.album_artist_count, 1);
+        assert_eq!(
+            discography.albums,
+            [catalog.album_index[&10], catalog.album_index[&20]]
+        );
+        let guest = catalog
+            .discography_order("band credit", AlbumSort::Title, false, false)
+            .unwrap();
+        assert_eq!(guest.album_artist_count, 0);
+        assert_eq!(guest.albums, [catalog.album_index[&20]]);
         let artist = catalog
             .artist_by_name("Both roles", ArtistRole::Album)
             .unwrap();

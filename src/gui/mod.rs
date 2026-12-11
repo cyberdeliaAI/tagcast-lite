@@ -14,6 +14,8 @@ mod now;
 mod playlist_edit;
 mod queue;
 mod queue_scroll;
+mod radio;
+mod sound;
 mod theme;
 mod updates;
 mod views;
@@ -335,6 +337,7 @@ pub enum Repeat {
 struct Settings {
     /// Slider position, 0 to 1. The output gain is its square.
     volume: f32,
+    sound: audio::sound::Settings,
     muted: bool,
     quality: String,
     repeat: Repeat,
@@ -342,6 +345,7 @@ struct Settings {
     album_sort: AlbumSort,
     album_sort_reversed: bool,
     background_info: bool,
+    shared_genres_only: bool,
     discography_sort: AlbumSort,
     discography_reversed: bool,
     artist_sort: ArtistSort,
@@ -369,6 +373,7 @@ impl Default for Settings {
     fn default() -> Self {
         Self {
             volume: 0.9,
+            sound: audio::sound::Settings::default(),
             muted: false,
             quality: "128".into(),
             repeat: Repeat::Off,
@@ -376,6 +381,7 @@ impl Default for Settings {
             album_sort: AlbumSort::Artist,
             album_sort_reversed: false,
             background_info: false,
+            shared_genres_only: false,
             discography_sort: AlbumSort::Year,
             discography_reversed: false,
             artist_sort: ArtistSort::default(),
@@ -436,7 +442,7 @@ impl Settings {
 
 #[derive(Clone, PartialEq, Debug)]
 pub enum Page {
-    /// The start page: recently played, recently added and random albums.
+    /// The start page for browsing and rediscovering the library.
     Home,
     Songs,
     Albums,
@@ -519,6 +525,14 @@ pub enum Action {
         from: usize,
         to: usize,
     },
+    StartArtistRadio {
+        role: ArtistRole,
+        key: String,
+        albums: Vec<usize>,
+    },
+    StopArtistRadio,
+    SetSleepTimer(now::SleepChoice),
+    SetSound(audio::sound::Settings),
     TogglePlay,
     Next,
     Previous,
@@ -533,6 +547,7 @@ pub enum Action {
     ToggleFavouriteArtist(String),
     SetBackground(bool),
     SaveLastFmKey(String),
+    SetSharedGenresOnly(bool),
     OpenDiscoverySettings,
     /// Stars or unstars a song on this computer.
     ToggleFavouriteTrack(u64),
@@ -551,6 +566,7 @@ pub enum Action {
     ToggleLyricsFocus,
     ToggleSidebar,
     SetLyrics(bool),
+    SetReportPlays(bool),
     /// Plays through the named output, or the system default for `None`.
     SetOutputDevice(Option<String>),
     /// Looks lyrics up again; `true` for the wider search.
@@ -569,6 +585,7 @@ enum Message {
     Code(String, String),
     Connected(Result<Arc<Account>>),
     PlaylistEdit(u64, playlist_edit::Reply),
+    PlayReported(CancellationToken, Result<()>),
     Cache(Box<Catalog>),
     Library(Result<CatalogUpdate>),
     /// The same library, sorted again after a sorting setting changed.
@@ -629,6 +646,7 @@ enum Stage {
 pub struct App {
     updates: updates::Updates,
     restart: Arc<AtomicBool>,
+    install_after_save: bool,
     fixture: bool,
     mini: mini::MiniPlayer,
     appearance: appearance::Preferences,
@@ -650,6 +668,9 @@ pub struct App {
     _stream: Option<cpal::Stream>,
     audio_error: Option<String>,
     queue: Queue,
+    radio: Option<radio::Radio>,
+    sleep_timer: now::SleepTimer,
+    resume_after_album: Option<u64>,
     queue_scroll: queue_scroll::QueueScroll,
     /// Up next is open over the page because the window is too narrow to dock it.
     queue_overlay: bool,
@@ -662,6 +683,7 @@ pub struct App {
     /// Settings was open last frame.
     settings_shown: bool,
     listening: listening::Listening,
+    play_reporter: listening::PlayReporter,
     listening_owner: String,
     listening_writer: listening::Writer,
     listening_dirty: Option<Instant>,
@@ -712,10 +734,11 @@ impl App {
             .and_then(|storage| eframe::get_value(storage, "appearance"))
             .unwrap_or_default();
         appearance.apply(&cc.egui_ctx);
-        let settings: Settings = cc
+        let mut settings: Settings = cc
             .storage
             .and_then(|s| eframe::get_value(s, "settings"))
             .unwrap_or_default();
+        settings.sound.validate();
         let (output, stream, audio_error) =
             match Output::device_named(settings.output_device.as_deref()) {
                 Ok((output, stream)) => (output, Some(stream), None),
@@ -726,6 +749,7 @@ impl App {
                 ),
             };
         output.set_volume(settings.gain());
+        output.set_sound(&settings.sound);
         let player = Player::new(output).expect("could not start the audio decoder thread");
         let ibroadcast_badge = artwork::decode(
             include_bytes!("../../assets/ibroadcast-dark-compact-powered.png"),
@@ -739,11 +763,12 @@ impl App {
         let mut app = Self {
             updates: updates::Updates::new(cc.storage),
             restart,
+            install_after_save: false,
             fixture: false,
             mini: mini::MiniPlayer::new(cc.storage),
             appearance,
             motion_checked: Some(Instant::now()),
-            settings_window: appearance::SettingsWindow::default(),
+            settings_window: appearance::SettingsWindow::with_sound(settings.sound.clone()),
             client_id: options.client_id,
             ctx: cc.egui_ctx.clone(),
             send,
@@ -759,6 +784,9 @@ impl App {
             _stream: stream,
             audio_error,
             queue: Queue::default(),
+            radio: None,
+            sleep_timer: now::SleepTimer::Off,
+            resume_after_album: None,
             queue_scroll: Default::default(),
             queue_overlay: false,
             now_open: false,
@@ -767,6 +795,7 @@ impl App {
             devices: Vec::new(),
             settings_shown: false,
             listening: listening::Listening::default(),
+            play_reporter: Default::default(),
             listening_owner: String::new(),
             listening_writer: listening::Writer::new(),
             listening_dirty: None,
@@ -940,6 +969,8 @@ impl App {
     }
 
     fn sign_out(&mut self) {
+        self.play_reporter.cancel();
+        self.play_reporter.new_play();
         self.now.close_lyrics_focus(&self.ctx);
         self.playlists.reset();
         self.flush_listening();
@@ -953,6 +984,9 @@ impl App {
         }
         self.player.stop();
         self.queue.clear();
+        self.radio = None;
+        self.sleep_timer = now::SleepTimer::Off;
+        self.resume_after_album = None;
         self.queue_scroll.resume();
         self.now.queue_scroll.resume();
         self.ordered_album = false;
@@ -998,6 +1032,16 @@ impl App {
                 }
             }
             Message::PlaylistEdit(attempt, reply) => self.playlist_reply(attempt, reply),
+            Message::PlayReported(stop, result) => {
+                if !stop.is_cancelled()
+                    && !self.play_reporter.warned
+                    && let Err(error) = result
+                    && error != Failure::Cancelled
+                {
+                    self.play_reporter.warned = true;
+                    self.notify(format!("Could not confirm the play in iBroadcast: {error}"));
+                }
+            }
             Message::Cache(catalog) => self.library_ready(*catalog),
             Message::Resorted(catalog) => self.resorted(*catalog),
             Message::Lyrics { track, result } => self.now.lyrics_ready(track, result),
@@ -1066,6 +1110,7 @@ impl App {
     }
 
     fn library_ready(&mut self, catalog: Catalog) {
+        self.radio = None;
         if self
             .catalog
             .as_ref()
@@ -1076,6 +1121,9 @@ impl App {
             self.art.clear();
             self.player.stop();
             self.queue.clear();
+            self.radio = None;
+            self.sleep_timer = now::SleepTimer::Off;
+            self.resume_after_album = None;
             self.queue_scroll.resume();
             self.now.queue_scroll.resume();
             self.ordered_album = false;
@@ -1083,6 +1131,8 @@ impl App {
             self.artist_browsers = Default::default();
         }
         if self.listening_owner != catalog.library.owner {
+            self.play_reporter.cancel();
+            self.play_reporter.new_play();
             self.flush_listening();
             self.listening_owner.clone_from(&catalog.library.owner);
             self.listening = listening::Listening::load(&self.listening_owner);
@@ -1146,6 +1196,13 @@ impl App {
         }
         self.song_filter = Default::default();
         self.discovery.reset();
+        if let Some(entry) = self.queue.current_entry()
+            && let Some(index) = catalog.track_index(entry.track.id)
+        {
+            self.player
+                .output
+                .update_replay_gain(entry.uid, catalog.track(index).replay_gain);
+        }
         self.catalog = Some(catalog);
     }
 
@@ -1166,10 +1223,14 @@ impl App {
     fn request(&self, track: &Arc<Track>) -> Option<MediaRequest> {
         match self.source.as_ref()? {
             Source::Account(account) => {
-                let library = &self.catalog.as_ref()?.library;
+                let catalog = self.catalog.as_ref()?;
+                let library = &catalog.library;
+                let track = catalog
+                    .track_index(track.id)
+                    .map_or_else(|| track.clone(), |index| catalog.track(index).clone());
                 Some(MediaRequest::native(
                     account.clone(),
-                    track.clone(),
+                    track,
                     &library.owner,
                     &library.expires,
                     self.settings.quality(),
@@ -1247,7 +1308,19 @@ impl App {
         self.player.plan_successor(next);
     }
 
+    fn start_current(&mut self) {
+        self.play_reporter.new_play();
+        self.play_current(0.0, false);
+    }
+
+    fn resume_current(&mut self, snapshot: &audio::Snapshot, paused: bool) {
+        self.report_play(snapshot);
+        self.play_reporter.restart_output();
+        self.play_current(snapshot.position, paused);
+    }
+
     fn play_current(&mut self, position: f64, paused: bool) {
+        self.resume_after_album = None;
         self.ending_handled = false;
         self.seeking = None;
         let Some((uid, track)) = self.queue.current_entry().map(|e| (e.uid, e.track.clone()))
@@ -1255,6 +1328,12 @@ impl App {
             self.player.stop();
             return;
         };
+        if let now::SleepTimer::Album(album) = self.sleep_timer
+            && self.playback_album(&track) != album
+        {
+            self.sleep_timer = now::SleepTimer::Off;
+        }
+        self.extend_radio();
         match self.request(&track) {
             Some(request) => {
                 let duration = (track.seconds > 0.0).then_some(track.seconds);
@@ -1274,12 +1353,104 @@ impl App {
         })
     }
 
-    fn next(&mut self, manual: bool) {
-        if !manual && self.settings.repeat == Repeat::One && self.queue.current.is_some() {
-            return self.play_current(0.0, false);
+    fn start_artist_radio(&mut self, role: ArtistRole, key: &str, albums: Vec<usize>) {
+        let Some(catalog) = self.catalog.as_ref() else {
+            return;
+        };
+        let Some(credits) = catalog
+            .artist_by_key(key, role)
+            .and_then(|a| a.credits(role))
+        else {
+            return;
+        };
+        let own: Vec<_> = credits
+            .albums
+            .iter()
+            .copied()
+            .filter(|&i| !catalog.albums[i].tracks.is_empty())
+            .collect();
+        if own.is_empty() || albums.is_empty() {
+            return;
         }
-        match self.queue.advance(self.settings.repeat != Repeat::Off) {
-            Some(_) => self.play_current(0.0, false),
+        let seed = own[fastrand::usize(..own.len())];
+        let pools = std::iter::once(seed)
+            .chain(albums)
+            .filter_map(|index| catalog.albums.get(index))
+            .map(|album| self.tracks(&album.tracks))
+            .collect();
+        let Some(mut radio) = radio::Radio::new(pools) else {
+            return;
+        };
+        self.settings.shuffle = false;
+        self.ordered_album = false;
+        self.queue_scroll.resume();
+        self.now.queue_scroll.resume();
+        self.queue.replace(radio.batch(), Some(0), false);
+        self.radio = Some(radio);
+        self.start_current();
+        self.mark_listening();
+    }
+
+    fn extend_radio(&mut self) {
+        if self.queue.current.is_none()
+            || self.queue.next_entry().is_some()
+            || matches!(self.sleep_timer, now::SleepTimer::Album(_))
+        {
+            return;
+        }
+        if let Some(radio) = &mut self.radio {
+            self.queue.trim_played(100);
+            self.queue.add(radio.batch(), false);
+            self.mark_listening();
+        }
+    }
+
+    fn playback_album(&self, track: &Track) -> u64 {
+        self.catalog
+            .as_ref()
+            .and_then(|catalog| catalog.album_of(track))
+            .map_or(track.album_id, |album| album.id)
+    }
+
+    fn set_sleep_timer(&mut self, choice: now::SleepChoice) {
+        self.sleep_timer = match (choice, self.queue.current_entry()) {
+            (now::SleepChoice::Off, _) | (_, None) => now::SleepTimer::Off,
+            (now::SleepChoice::Album, Some(entry)) => {
+                now::SleepTimer::Album(self.playback_album(&entry.track))
+            }
+            (now::SleepChoice::Minutes(minutes), Some(_)) => now::SleepTimer::Timed {
+                minutes,
+                at: Instant::now() + Duration::from_secs(u64::from(minutes) * 60),
+            },
+        };
+    }
+
+    fn next(&mut self, manual: bool) {
+        let after_album = matches!(self.sleep_timer, now::SleepTimer::Album(_));
+        if !manual {
+            if let now::SleepTimer::Album(album) = self.sleep_timer
+                && self
+                    .queue
+                    .next_entry()
+                    .is_none_or(|next| self.playback_album(&next.track) != album)
+            {
+                self.sleep_timer = now::SleepTimer::Off;
+                self.resume_after_album = self.queue.current_entry().map(|entry| entry.uid);
+                self.player.output.pause(true);
+                return;
+            }
+            if !after_album && self.settings.repeat == Repeat::One && self.queue.current.is_some() {
+                return self.start_current();
+            }
+        } else if after_album && self.queue.next_entry().is_none() {
+            self.sleep_timer = now::SleepTimer::Off;
+        }
+        self.extend_radio();
+        match self
+            .queue
+            .advance(!after_album && self.settings.repeat != Repeat::Off)
+        {
+            Some(_) => self.start_current(),
             None => self.player.stop(),
         }
     }
@@ -1288,7 +1459,7 @@ impl App {
         let position = self.player.output.snapshot().position;
         // Restart the track, or go back one when it has only just started.
         if position > 3.0 || self.queue.current == Some(0) || self.queue.previous().is_some() {
-            self.play_current(0.0, false);
+            self.start_current();
         }
     }
 
@@ -1296,14 +1467,23 @@ impl App {
         let snapshot = self.player.output.snapshot();
         match snapshot.phase {
             Phase::Idle | Phase::Ended => {
+                if let Some(uid) = self.resume_after_album.take()
+                    && self
+                        .queue
+                        .current_entry()
+                        .is_some_and(|entry| entry.uid == uid)
+                    && (self.queue.next_entry().is_some() || self.radio.is_some())
+                {
+                    return self.next(true);
+                }
                 if self.queue.current.is_none() && !self.queue.is_empty() {
                     self.queue.jump(0);
                 }
                 if self.queue.current.is_some() {
-                    self.play_current(0.0, false);
+                    self.start_current();
                 }
             }
-            Phase::Failed(_) => self.play_current(snapshot.position, false),
+            Phase::Failed(_) => self.resume_current(&snapshot, false),
             _ => self.player.output.pause(!snapshot.paused),
         }
     }
@@ -1339,6 +1519,7 @@ impl App {
                 start,
                 shuffle,
             } => {
+                self.radio = None;
                 if let Some(shuffle) = shuffle {
                     self.settings.shuffle = shuffle;
                 }
@@ -1357,7 +1538,7 @@ impl App {
                     .replace(tracks, start, self.settings.shuffle)
                     .is_some()
                 {
-                    self.play_current(0.0, false);
+                    self.start_current();
                 }
             }
             Action::Enqueue { tracks, next } => {
@@ -1370,7 +1551,7 @@ impl App {
                 let tracks = self.tracks(&tracks);
                 self.queue.add(tracks, next);
                 if was_empty && self.queue.jump(0).is_some() {
-                    self.play_current(0.0, false);
+                    self.start_current();
                 } else {
                     let what = catalog::count(n, "song", "songs");
                     self.notify(if next {
@@ -1382,21 +1563,33 @@ impl App {
             }
             Action::QueueJump(index) => {
                 if self.queue.jump(index).is_some() {
-                    self.play_current(0.0, false);
+                    self.start_current();
                 }
             }
             Action::QueueRemove(index) => {
                 if let Removed::Current = self.queue.remove(index) {
                     if self.queue.current.is_some() {
-                        self.play_current(0.0, false);
+                        self.start_current();
                     } else {
                         self.player.stop();
                     }
                 }
             }
-            Action::QueueClear => self.queue.clear_upcoming(),
+            Action::QueueClear => {
+                self.radio = None;
+                self.queue.clear_upcoming();
+            }
             Action::QueueMove { from, to } => {
                 self.queue.move_upcoming(from, to);
+            }
+            Action::StartArtistRadio { role, key, albums } => {
+                self.start_artist_radio(role, &key, albums);
+            }
+            Action::StopArtistRadio => self.radio = None,
+            Action::SetSleepTimer(choice) => self.set_sleep_timer(choice),
+            Action::SetSound(settings) => {
+                self.player.output.set_sound(&settings);
+                self.settings.sound = settings;
             }
             Action::TogglePlay => self.toggle_play(),
             Action::Next => self.next(true),
@@ -1425,7 +1618,7 @@ impl App {
                         snapshot.phase,
                         Phase::Playing | Phase::Buffering | Phase::Recovering
                     ) {
-                        self.play_current(snapshot.position, snapshot.paused);
+                        self.resume_current(&snapshot, snapshot.paused);
                     }
                     self.notify(format!("Streaming quality: {}", quality_label(quality)));
                 }
@@ -1479,7 +1672,14 @@ impl App {
             Action::AskSignOut => self.settings_window.open_sign_out(),
             Action::CheckUpdates => self.updates.check(&self.ctx),
             Action::DownloadUpdate => self.updates.prepare(&self.ctx),
-            Action::InstallUpdate => self.updates.install(&self.ctx),
+            Action::InstallUpdate => {
+                if self.playlists.saving() {
+                    self.install_after_save = true;
+                    self.notify("The update will install after the playlist save finishes");
+                } else {
+                    self.updates.install(&self.ctx);
+                }
+            }
             Action::OpenSettings => {
                 self.settings_window.open(appearance::Section::Playback);
                 self.ctx.request_repaint();
@@ -1494,8 +1694,24 @@ impl App {
             Action::OpenDiscoverySettings => {
                 self.settings_window.open(appearance::Section::Discovery)
             }
+            Action::SetReportPlays(enabled) => {
+                if let Some(Source::Account(_)) = self.source
+                    && !self.listening_owner.is_empty()
+                    && self.listening.report_plays != enabled
+                {
+                    let snapshot = self.player.output.snapshot();
+                    self.play_reporter
+                        .set_enabled(snapshot.track_key, snapshot.listened);
+                    self.listening.report_plays = enabled;
+                    self.mark_listening();
+                }
+            }
             Action::SetBackground(enabled) => {
                 self.settings.background_info = enabled;
+                self.discovery.reset();
+            }
+            Action::SetSharedGenresOnly(enabled) => {
+                self.settings.shared_genres_only = enabled;
                 self.discovery.reset();
             }
             Action::SaveLastFmKey(key) => {
@@ -1541,6 +1757,48 @@ impl App {
         self.update_gapless();
     }
 
+    fn report_play(&mut self, snapshot: &audio::Snapshot) {
+        if !self.listening.report_plays {
+            return;
+        }
+        let (Some(Source::Account(account)), Some(catalog), Some(entry), Some(first_audio)) = (
+            &self.source,
+            &self.catalog,
+            self.queue.current_entry(),
+            snapshot.first_audio,
+        ) else {
+            return;
+        };
+        if entry.uid != snapshot.track_key
+            || self.listening_owner != catalog.library.owner
+            || catalog.track_index(entry.track.id).is_none()
+        {
+            return;
+        }
+        let Some(played_at) = self
+            .play_reporter
+            .sample(entry.uid, snapshot.listened, first_audio)
+        else {
+            return;
+        };
+        let (account, owner, track) = (
+            account.clone(),
+            catalog.library.owner.clone(),
+            entry.track.id,
+        );
+        let (stop, ctx, send, generation) = (
+            self.play_reporter.stop.clone(),
+            self.ctx.clone(),
+            self.send.clone(),
+            self.generation,
+        );
+        thread::spawn(move || {
+            let result = account.record_play(&stop, &owner, track, played_at);
+            let _ = send.send((generation, Message::PlayReported(stop, result)));
+            ctx.request_repaint();
+        });
+    }
+
     fn mark_listening(&mut self) {
         if !self.listening_owner.is_empty() {
             self.listening_dirty.get_or_insert_with(Instant::now);
@@ -1562,13 +1820,15 @@ impl App {
         match Output::device_named(self.settings.output_device.as_deref()) {
             Ok((output, stream)) => match Player::new(output) {
                 Ok(player) => {
+                    player.output.set_volume(self.settings.gain());
+                    player.output.set_sound(&self.settings.sound);
                     self.player.stop();
                     let old = std::mem::replace(&mut self.player, player);
                     thread::spawn(move || drop(old));
                     self._stream = Some(stream);
                     self.audio_error = None;
                     if self.queue.current_entry().is_some() && snapshot.phase != Phase::Idle {
-                        self.play_current(snapshot.position, true);
+                        self.resume_current(&snapshot, true);
                     }
                 }
                 Err(error) => self.audio_error = Some(error.to_string()),
@@ -1853,6 +2113,7 @@ impl App {
 
 impl Drop for App {
     fn drop(&mut self) {
+        self.play_reporter.cancel();
         self.flush_listening();
         if let Some(stop) = self.loading.take() {
             stop.cancel();
@@ -1903,6 +2164,10 @@ impl eframe::App for App {
         while let Ok((generation, message)) = self.receive.try_recv() {
             self.handle(generation, message);
         }
+        if self.install_after_save && !self.playlists.saving() {
+            self.install_after_save = false;
+            self.updates.install(ctx);
+        }
         if !self.media_attempted && matches!(self.stage, Stage::Ready) {
             #[cfg(debug_assertions)]
             if matches!(self.source, Some(Source::Fixture { .. })) {
@@ -1924,12 +2189,31 @@ impl eframe::App for App {
                 ctx.request_repaint_after(left);
             }
         }
+        if let now::SleepTimer::Timed { at, .. } = self.sleep_timer {
+            let left = at.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                self.sleep_timer = now::SleepTimer::Off;
+                self.player.output.pause(true);
+            } else {
+                ctx.request_repaint_after(left);
+            }
+        }
         let snapshot = self.player.output.snapshot();
+        theme::set_playback_levels(
+            ctx,
+            (snapshot.phase == Phase::Playing && !snapshot.paused)
+                .then_some(snapshot.playback_levels),
+        );
         if snapshot.device_error && self.audio_error.is_none() {
             self.audio_error = Some("The audio output changed or became unavailable".into());
         }
+        self.report_play(&snapshot);
         if snapshot.listened >= 10.0
-            && let Some(id) = self.queue.current_entry().map(|entry| entry.track.id)
+            && let Some(id) = self
+                .queue
+                .current_entry()
+                .filter(|entry| entry.uid == snapshot.track_key)
+                .map(|entry| entry.track.id)
             && self.listening.record(id)
         {
             self.mark_listening();
@@ -1946,7 +2230,7 @@ impl eframe::App for App {
             });
             media.update(entry, &snapshot, art);
         }
-        if snapshot.phase == Phase::Ended && !self.ending_handled {
+        if snapshot.phase == Phase::Ended && !snapshot.paused && !self.ending_handled {
             self.ending_handled = true;
             self.next(false);
             self.mark_listening();
@@ -2277,7 +2561,11 @@ impl App {
                 .as_ref()
                 .is_some_and(|catalog| catalog.library.premium),
             gapless: self.settings.gapless,
+            report_plays: self.listening.report_plays,
+            can_report_plays: matches!(self.source, Some(Source::Account(_)))
+                && !self.listening_owner.is_empty(),
             background_info: self.settings.background_info,
+            shared_genres_only: self.settings.shared_genres_only,
             lyrics: self.settings.lyrics,
             signed_in: self.source.is_some(),
             playlist_edits: self.playlists.enabled(),
@@ -2349,7 +2637,7 @@ impl App {
                                 ui.add_space(18.0);
                                 match (code, busy) {
                                     (Some((uri, user_code)), true) => {
-                                        ui.label(RichText::new("Open iBroadcast and enter this code").color(colors.muted));
+                                        ui.label(RichText::new("Approve Tagcast in iBroadcast. Confirm this code, or enter it if asked.").color(colors.muted));
                                         ui.add_space(6.0);
                                         ui.label(RichText::new(user_code).font(theme::strong(theme::Size::DISPLAY)).color(colors.play));
                                         ui.add_space(12.0);
