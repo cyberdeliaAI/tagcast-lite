@@ -6,10 +6,12 @@ use eframe::egui::{
 };
 
 use serde::{Deserialize, Serialize};
+use tagcast_player::audio::PLAYBACK_LEVELS;
 
 pub const COVER_INK: Color32 = Color32::from_rgb(255, 247, 222);
 const COLORS_ID: &str = "tagcast-palette";
 const MOTION_ID: &str = "tagcast-reduce-motion";
+const PLAYBACK_LEVELS_ID: &str = "tagcast-playback-levels";
 
 #[derive(Clone, Copy, Deserialize, Serialize)]
 pub struct Swatches {
@@ -187,8 +189,8 @@ pub fn install(ctx: &egui::Context) {
             (TextStyle::Monospace, FontId::monospace(Size::SMALL)),
         ]
         .into();
-        style.spacing.item_spacing = vec2(8.0, 6.0);
-        style.spacing.button_padding = vec2(10.0, 5.0);
+        style.spacing.item_spacing = vec2(10.0, 7.0);
+        style.spacing.button_padding = vec2(12.0, 5.0);
         style.spacing.interact_size.y = 28.0;
         style.spacing.scroll = egui::style::ScrollStyle::floating();
         style.spacing.scroll.bar_width = 8.0;
@@ -368,6 +370,27 @@ pub fn brand_mark(ui: &mut Ui, edge: f32, colors: Colors) {
     }
 }
 
+pub fn set_playback_levels(ctx: &egui::Context, levels: Option<[f32; PLAYBACK_LEVELS]>) {
+    ctx.data_mut(|data| data.insert_temp(egui::Id::unique(PLAYBACK_LEVELS_ID), levels));
+}
+
+fn playback_levels(ctx: &egui::Context) -> Option<[f32; PLAYBACK_LEVELS]> {
+    ctx.data(|data| data.get_temp(egui::Id::unique(PLAYBACK_LEVELS_ID)))
+        .flatten()
+}
+
+pub fn has_playback_levels(ctx: &egui::Context) -> bool {
+    playback_levels(ctx).is_some()
+}
+
+fn meter_height(level: f32) -> f32 {
+    0.18 + 0.82 * (level * 2.4).min(1.0).sqrt()
+}
+
+fn repaint_meter(ctx: &egui::Context) {
+    ctx.request_repaint_after(std::time::Duration::from_millis(33));
+}
+
 /// Draws an icon centred in `rect`. Icons are designed on a 20-point grid.
 pub fn paint_icon(painter: &egui::Painter, rect: Rect, icon: Icon, color: Color32) {
     let s = rect.width().min(rect.height()) / 20.0;
@@ -375,13 +398,6 @@ pub fn paint_icon(painter: &egui::Painter, rect: Rect, icon: Icon, color: Color3
     let p = |x: f32, y: f32| pos2(c.x + x * s, c.y + y * s);
     let stroke = Stroke::new(1.7 * s.max(0.75), color);
     let fill = |points: Vec<Pos2>| Shape::convex_polygon(points, color, Stroke::NONE);
-    // With reduced motion the playing indicator stands still as a speaker, so
-    // it stays distinct from the still bars of a paused song.
-    let icon = if icon == Icon::Bars && reduced_motion(painter.ctx()) {
-        Icon::Volume(2)
-    } else {
-        icon
-    };
     match icon {
         Icon::MiniPlayer | Icon::ExpandPlayer => {
             painter.rect_stroke(
@@ -604,7 +620,13 @@ pub fn paint_icon(painter: &egui::Painter, rect: Rect, icon: Icon, color: Color3
             painter.circle_stroke(p(0.0, -3.5), 3.8 * s, stroke);
             arc(painter, p(0.0, 9.0), 7.5 * s, -2.6, -0.54, stroke);
         }
-        Icon::Playlist | Icon::PlaylistAdd | Icon::Queue => {
+        Icon::PlaylistAdd => {
+            let note = rect.shrink(2.0 * s).translate(vec2(-3.3 * s, 0.0));
+            paint_icon(painter, note, Icon::Note, color);
+            painter.line_segment([p(2.0, 4.0), p(9.0, 4.0)], stroke);
+            painter.line_segment([p(5.5, 0.5), p(5.5, 7.5)], stroke);
+        }
+        Icon::Playlist | Icon::Queue => {
             for (i, y) in [-5.5_f32, 0.0, 5.5].into_iter().enumerate() {
                 let end = if icon != Icon::Playlist && i == 2 {
                     -1.0
@@ -615,9 +637,6 @@ pub fn paint_icon(painter: &egui::Painter, rect: Rect, icon: Icon, color: Color3
             }
             if icon == Icon::Queue {
                 painter.add(fill(vec![p(2.5, 2.5), p(8.0, 5.5), p(2.5, 8.5)]));
-            } else if icon == Icon::PlaylistAdd {
-                painter.line_segment([p(2.0, 5.5), p(8.0, 5.5)], stroke);
-                painter.line_segment([p(5.0, 2.5), p(5.0, 8.5)], stroke);
             }
         }
         Icon::More => {
@@ -630,11 +649,25 @@ pub fn paint_icon(painter: &egui::Painter, rect: Rect, icon: Icon, color: Color3
             painter.line_segment([p(5.0, -5.0), p(-5.0, 5.0)], stroke);
         }
         Icon::Bars => {
-            let t = painter.ctx().input(|i| i.time) as f32;
-            for (i, x) in [-5.0_f32, 0.0, 5.0].into_iter().enumerate() {
-                let h = 5.0 + 9.0 * (0.5 + 0.5 * (t * 7.0 + i as f32 * 2.1).sin());
-                let r = Rect::from_min_max(p(x - 1.6, 7.0 - h), p(x + 1.6, 7.0));
-                painter.rect_filled(r, 1.0 * s, color);
+            let ctx = painter.ctx();
+            let levels = if reduced_motion(ctx) {
+                None
+            } else {
+                playback_levels(ctx)
+            };
+            if levels.is_some() {
+                repaint_meter(ctx);
+            }
+            // Keep the four bars recognizable when they stand still.
+            for (x, index, still) in [
+                (-6.0, 2, 7.0),
+                (-2.0, 4, 13.0),
+                (2.0, 6, 10.0),
+                (6.0, 8, 5.0),
+            ] {
+                let height = levels.map_or(still, |levels| 15.0 * meter_height(levels[index]));
+                let bar = Rect::from_min_max(p(x - 1.35, 7.0 - height), p(x + 1.35, 7.0));
+                painter.rect_filled(bar, 1.0 * s, color);
             }
         }
         Icon::BarsStill => {
@@ -849,7 +882,7 @@ pub fn chip(ui: &mut Ui, text: &str, selected: bool) -> Response {
     let galley = ui
         .painter()
         .layout_no_wrap(text.to_owned(), regular(Size::BODY), ink);
-    let size = vec2((galley.size().x + 28.0).max(64.0), 32.0);
+    let size = vec2((galley.size().x + 32.0).max(64.0), 32.0);
     let (rect, response) = ui.allocate_exact_size(size, Sense::click());
     follow_focus(&response);
     let enabled = ui.is_enabled();
@@ -891,13 +924,13 @@ pub fn tag(ui: &mut Ui, text: &str) -> Response {
         colors.accent_text,
         220.0,
     );
-    let size = vec2(galley.size().x + 22.0, 26.0);
+    let size = vec2(galley.size().x + 26.0, 26.0);
     let (rect, response) = ui.allocate_exact_size(size, Sense::click());
     follow_focus(&response);
     let enabled = ui.is_enabled();
     response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Link, enabled, text));
     if ui.is_rect_visible(rect) {
-        let radius = CornerRadius::same(13);
+        let radius = CornerRadius::same(8);
         let fill = if enabled && response.hovered() {
             colors.surface_hi
         } else {
@@ -923,7 +956,7 @@ pub fn tag(ui: &mut Ui, text: &str) -> Response {
         .on_hover_text(text)
 }
 
-/// A pill-shaped button with an optional icon.
+/// A toolbar button with an optional icon.
 pub fn pill(ui: &mut Ui, icon: Option<Icon>, text: &str, primary: bool) -> Response {
     let colors = colors(ui.ctx());
     let font = strong(Size::BODY);
@@ -937,17 +970,13 @@ pub fn pill(ui: &mut Ui, icon: Option<Icon>, text: &str, primary: bool) -> Respo
         },
     );
     let icon_w = if icon.is_some() { 20.0 } else { 0.0 };
-    let size = vec2(galley.size().x + icon_w + 30.0, PILL_HEIGHT);
+    let size = vec2(galley.size().x + icon_w + 34.0, PILL_HEIGHT);
     let (rect, response) = ui.allocate_exact_size(size, Sense::click());
     follow_focus(&response);
     let enabled = ui.is_enabled();
     response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, text));
-    focus_ring(
-        ui,
-        &response,
-        rect,
-        CornerRadius::same((PILL_HEIGHT / 2.0) as u8),
-    );
+    let radius = CornerRadius::same(10);
+    focus_ring(ui, &response, rect, radius);
     if ui.is_rect_visible(rect) {
         let hovered = response.hovered() && ui.is_enabled();
         let fill = match (primary, hovered) {
@@ -957,16 +986,16 @@ pub fn pill(ui: &mut Ui, icon: Option<Icon>, text: &str, primary: bool) -> Respo
             (false, false) => colors.surface,
         };
         let painter = ui.painter();
-        painter.rect_filled(rect, CornerRadius::same(17), fill);
+        painter.rect_filled(rect, radius, fill);
         if !primary {
             painter.rect_stroke(
                 rect,
-                CornerRadius::same(17),
+                radius,
                 Stroke::new(1.0, colors.line),
                 StrokeKind::Inside,
             );
         }
-        let mut x = rect.left() + 15.0;
+        let mut x = rect.left() + 17.0;
         if let Some(icon) = icon {
             let r = Rect::from_center_size(pos2(x + 7.0, rect.center().y), Vec2::splat(15.0));
             paint_icon(
@@ -1009,13 +1038,13 @@ pub fn button(ui: &mut Ui, text: &str, tone: Tone) -> Response {
     let galley = ui
         .painter()
         .layout_no_wrap(text.to_owned(), strong(Size::BODY), ink);
-    let size = vec2(galley.size().x + 26.0, 28.0);
+    let size = vec2(galley.size().x + 30.0, 28.0);
     let (rect, response) = ui.allocate_exact_size(size, Sense::click());
     follow_focus(&response);
     response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, text));
     if ui.is_rect_visible(rect) {
         let hovered = enabled && response.hovered();
-        let radius = CornerRadius::same(14);
+        let radius = CornerRadius::same(9);
         let painter = ui.painter();
         if tone == Tone::Primary && enabled {
             let fill = if hovered {
@@ -1466,6 +1495,32 @@ mod tests {
                 _ => None,
             })
             .expect("the cover is drawn")
+    }
+
+    #[test]
+    fn playing_bars_stay_visible_with_reduced_motion() {
+        let color = Color32::from_rgb(71, 142, 213);
+        let heights = |reduce, level| {
+            let ctx = egui::Context::default();
+            set_reduced_motion(&ctx, reduce);
+            set_playback_levels(&ctx, Some([level; PLAYBACK_LEVELS]));
+            let rect = Rect::from_min_size(Pos2::ZERO, Vec2::splat(20.0));
+            let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+                paint_icon(ui.painter(), rect, Icon::Bars, color);
+            });
+            output.textures_delta.clear();
+            output
+                .shapes
+                .into_iter()
+                .filter_map(|clipped| match clipped.shape {
+                    Shape::Rect(shape) if shape.fill == color => Some(shape.rect.height()),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(heights(true, 0.1), [7.0, 13.0, 10.0, 5.0]);
+        assert_eq!(heights(true, 0.4), heights(true, 0.1));
+        assert_ne!(heights(false, 0.4), heights(false, 0.1));
     }
 
     #[test]

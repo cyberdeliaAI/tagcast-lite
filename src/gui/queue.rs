@@ -192,6 +192,22 @@ impl Queue {
         }
     }
 
+    /// Drops distant history without changing the playing entry or upcoming order.
+    pub fn trim_played(&mut self, keep: usize) {
+        let Some(current) = self.current else { return };
+        let remove = current.saturating_sub(keep);
+        if remove == 0 {
+            return;
+        }
+        if let Some(original) = &mut self.original {
+            let removed: std::collections::HashSet<_> =
+                self.items[..remove].iter().map(|entry| entry.uid).collect();
+            original.retain(|uid| !removed.contains(uid));
+        }
+        self.items.drain(..remove);
+        self.current = Some(current - remove);
+    }
+
     /// Keeps the playing track and everything before it.
     pub fn clear_upcoming(&mut self) {
         match self.current {
@@ -322,6 +338,7 @@ mod tests {
                     disc: 0,
                     number: id,
                     seconds: 60.0,
+                    replay_gain: None,
                     path: format!("/128/x/{id}"),
                     mime: String::new(),
                     artwork: 0,
@@ -336,6 +353,41 @@ mod tests {
 
     fn ids(queue: &Queue) -> Vec<u64> {
         queue.items.iter().map(|e| e.track.id).collect()
+    }
+
+    #[test]
+    fn radio_round_robins_albums_and_uses_each_track_once_before_reshuffling() {
+        use super::super::radio::Radio;
+
+        let mut radio = Radio::new(vec![tracks(&[1]), tracks(&[1, 2, 3, 4, 5, 6, 7])]).unwrap();
+        for _ in 0..10 {
+            let first = radio.batch();
+            assert_eq!(first[0].id, 1);
+            assert_eq!(first.len(), 5);
+            let mut ids: Vec<_> = first
+                .into_iter()
+                .chain(radio.batch())
+                .map(|track| track.id)
+                .collect();
+            ids.sort_unstable();
+            assert_eq!(ids, [1, 2, 3, 4, 5, 6, 7]);
+        }
+        assert!(Radio::new(vec![tracks(&[1]), tracks(&[1])]).is_none());
+    }
+
+    #[test]
+    fn radio_history_trim_keeps_the_current_entry_and_original_order() {
+        let mut queue = Queue::default();
+        let all: Vec<_> = (1..=140).collect();
+        queue.replace(tracks(&all), Some(130), false);
+        queue.set_shuffle(true);
+        let current = queue.current_entry().unwrap().uid;
+        queue.trim_played(100);
+        assert_eq!(queue.current, Some(100));
+        assert_eq!(queue.current_entry().unwrap().uid, current);
+        queue.set_shuffle(false);
+        assert_eq!(ids(&queue), all[30..]);
+        assert_eq!(queue.current_entry().unwrap().uid, current);
     }
 
     #[test]

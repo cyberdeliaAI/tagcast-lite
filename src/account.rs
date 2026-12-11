@@ -34,7 +34,7 @@ const VERSION: &str = env!("CARGO_PKG_VERSION");
 const READ_TIMEOUT: Duration = Duration::from_secs(8);
 const LIBRARY_READ_TIMEOUT: Duration = Duration::from_secs(120);
 const LIBRARY_LIMIT: usize = 192 * 1024 * 1024;
-const LIBRARY_FORMAT: u32 = 11;
+const LIBRARY_FORMAT: u32 = 12;
 const UPLOAD_METADATA_FORMAT: u32 = 4;
 const OLDEST_LIBRARY_FORMAT: u32 = 3;
 const ARTWORK_SERVER: &str = "https://artwork.ibroadcast.com";
@@ -183,6 +183,35 @@ struct DeviceCode {
     expires_in: u64,
     #[serde(default = "poll_interval")]
     interval: u64,
+}
+
+impl DeviceCode {
+    fn verification_address(&self) -> Result<crate::Url> {
+        let verification = verification_url(&self.verification_uri)?;
+        if self.user_code.is_empty()
+            || !self
+                .user_code
+                .bytes()
+                .all(|c| c.is_ascii_alphanumeric() || c == b'-')
+        {
+            return Err(Failure::Invalid(
+                "iBroadcast returned an invalid device code",
+            ));
+        }
+        let complete = self
+            .verification_uri_complete
+            .as_deref()
+            .and_then(|address| verification_url(address).ok())
+            .filter(|url| {
+                // iBroadcast displays the code in uppercase but embeds lowercase in the link.
+                let mut values = url.query_pairs().filter(|(key, _)| key == "user_code");
+                values
+                    .next()
+                    .is_some_and(|(_, value)| value.eq_ignore_ascii_case(&self.user_code))
+                    && values.next().is_none()
+            });
+        Ok(complete.unwrap_or(verification))
+    }
 }
 
 fn poll_interval() -> u64 {
@@ -359,32 +388,8 @@ impl Account {
             )?,
         )?;
         let code: DeviceCode = http.object(stop, response, 16_384)?;
-        let verification = verification_url(&code.verification_uri)?;
-        if code.user_code.is_empty()
-            || !code
-                .user_code
-                .bytes()
-                .all(|c| c.is_ascii_alphanumeric() || c == b'-')
-        {
-            return Err(Failure::Invalid(
-                "iBroadcast returned an invalid device code",
-            ));
-        }
-        let complete = code
-            .verification_uri_complete
-            .as_deref()
-            .and_then(|address| verification_url(address).ok())
-            .filter(|url| {
-                let mut values = url.query_pairs().filter(|(key, _)| key == "user_code");
-                values
-                    .next()
-                    .is_some_and(|(_, value)| value == code.user_code)
-                    && values.next().is_none()
-            });
-        display(
-            complete.as_ref().unwrap_or(&verification).as_str(),
-            &code.user_code,
-        );
+        let verification = code.verification_address()?;
+        display(verification.as_str(), &code.user_code);
         let deadline = Instant::now() + Duration::from_secs(code.expires_in.min(1800));
         let mut interval = Duration::from_secs(code.interval.clamp(1, 60));
         while Instant::now() + interval < deadline {
@@ -531,6 +536,36 @@ impl Account {
         })
     }
 
+    /// The history parameter adds a play count. Send this event once.
+    pub fn record_play(
+        &self,
+        stop: &CancellationToken,
+        owner: &str,
+        track: u64,
+        played_at: SystemTime,
+    ) -> Result<()> {
+        let tokens = self.live_tokens(stop)?;
+        if owner.is_empty() || tokens.owner != owner || track == 0 {
+            return Err(Failure::Cancelled);
+        }
+        let request = self
+            .http
+            .client
+            .post("https://api.ibroadcast.com/status")
+            .bearer_auth(&tokens.access)
+            .json(&play_history_request(track, played_at));
+        self.session.publish(|| Ok(()))?;
+        let response = check_status(self.http.send(stop, request)?)?;
+        let value: Value = self.http.object(stop, response, 4 * 1024 * 1024)?;
+        if value["authenticated"] == false {
+            return Err(Failure::Auth);
+        }
+        if value["result"] != true {
+            return Err(Failure::Invalid("iBroadcast did not acknowledge the play"));
+        }
+        Ok(())
+    }
+
     pub fn cached_library(&self) -> Option<Library> {
         let owner = self.tokens.lock().unwrap().owner.clone();
         if owner.is_empty() {
@@ -583,6 +618,23 @@ impl Account {
         self.session
             .publish(|| Ok(LibraryUpdate::Replaced(Box::new(library))))
     }
+}
+
+fn play_history_request(track: u64, played_at: SystemTime) -> Value {
+    let stamp = chrono::DateTime::<chrono::Utc>::from(played_at);
+    let id = track.to_string();
+    json!({
+        "mode": "status",
+        "client": "tagcast-player",
+        "version": VERSION,
+        "device_name": APP_NAME,
+        "user_agent": concat!("Tagcast-Lite/", env!("CARGO_PKG_VERSION")),
+        "history": [{
+            "day": stamp.format("%Y-%m-%d").to_string(),
+            "plays": { (id.clone()): 1 },
+            "detail": { (id): [{ "event": "play", "ts": stamp.format("%Y-%m-%d %H:%M:%S").to_string() }] },
+        }],
+    })
 }
 
 fn save_tokens(client_id: &str, tokens: &Tokens) -> Result<()> {
@@ -812,6 +864,8 @@ pub struct Track {
     pub disc: u64,
     pub number: u64,
     pub seconds: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub replay_gain: Option<f64>,
     pub path: String,
     pub mime: String,
     #[serde(default)]
@@ -1303,6 +1357,10 @@ impl Library {
                     .or_else(|| field("length").as_str()?.parse().ok())
                     .filter(|x| x.is_finite() && *x > 0.0 && *x <= 86400.0)
                     .unwrap_or(0.0),
+                replay_gain: field("replay_gain")
+                    .as_f64()
+                    .or_else(|| field("replay_gain").as_str()?.trim().parse().ok())
+                    .filter(|gain| (-100.0..=100.0).contains(gain)),
                 mime: field("type").as_str().unwrap_or_default().into(),
                 artwork: number(field("artwork_id")),
                 year,
@@ -1440,6 +1498,20 @@ mod tests {
     use super::*;
 
     #[test]
+    fn play_report_uses_native_history_with_utc_dates_and_one_count() {
+        let request = play_history_request(42, UNIX_EPOCH + Duration::from_secs(86_403));
+        assert_eq!(request["mode"], "status");
+        assert_eq!(
+            request["history"],
+            json!([{
+                "day": "1970-01-02",
+                "plays": {"42": 1},
+                "detail": {"42": [{"event": "play", "ts": "1970-01-02 00:00:03"}]},
+            }])
+        );
+    }
+
+    #[test]
     fn sort_keys_skip_leading_punctuation_and_compare_numbers_by_value() {
         let order = |names: &[&'static str], the: bool| {
             let mut names = names.to_vec();
@@ -1553,16 +1625,58 @@ mod tests {
     }
 
     #[test]
+    fn device_handoff_accepts_the_providers_lowercase_code() {
+        let code: DeviceCode = serde_json::from_value(json!({
+            "device_code": "polling-token", "user_code": "ABCDWXYZ", "expires_in": 600,
+            "verification_uri": "ibroadcast.com/device",
+            "verification_uri_complete": "https://oauth.ibroadcast.com/device?user_code=abcdwxyz",
+        }))
+        .unwrap();
+        assert_eq!(
+            code.verification_address().unwrap().as_str(),
+            "https://oauth.ibroadcast.com/device?user_code=abcdwxyz"
+        );
+    }
+
+    #[test]
+    fn device_handoff_keeps_the_manual_page_for_missing_or_invalid_complete_links() {
+        let mut code: DeviceCode = serde_json::from_value(json!({
+            "device_code": "polling-token", "user_code": "ABCDWXYZ", "expires_in": 600,
+            "verification_uri": "ibroadcast.com/device",
+        }))
+        .unwrap();
+        for address in [
+            None,
+            Some("https://example.com/device?user_code=abcdwxyz"),
+            Some("https://oauth.ibroadcast.com/device?user_code=other"),
+            Some("https://oauth.ibroadcast.com/device?user_code=abcdwxyz&user_code=ABCDWXYZ"),
+        ] {
+            code.verification_uri_complete = address.map(str::to_owned);
+            assert_eq!(
+                code.verification_address().unwrap().as_str(),
+                "https://ibroadcast.com/device"
+            );
+        }
+    }
+
+    #[test]
     #[ignore = "requests an unapproved device code from the public iBroadcast OAuth endpoint"]
     fn live_device_login_reaches_browser_handoff() {
         let http = Http::new().unwrap();
         let stop = CancellationToken::new();
         let displayed = std::cell::Cell::new(false);
-        let result = Account::device_login(&http, CLIENT_ID, SCOPES, &stop, |address, _| {
-            assert!(verification_url(address).is_ok());
-            displayed.set(true);
-            stop.cancel();
-        });
+        let result =
+            Account::device_login(&http, CLIENT_ID, SCOPES, &stop, |address, user_code| {
+                let url = verification_url(address).unwrap();
+                assert!(
+                    url.query_pairs().any(|(key, value)| {
+                        key == "user_code" && value.eq_ignore_ascii_case(user_code)
+                    }),
+                    "The browser handoff needs to include the user code on the live service"
+                );
+                displayed.set(true);
+                stop.cancel();
+            });
         assert!(
             displayed.get(),
             "Device-code flow did not reach the browser handoff"
@@ -1611,15 +1725,15 @@ mod tests {
     }
 
     #[test]
-    fn library_reads_artwork_year_and_album_artist() {
+    fn library_reads_artwork_year_album_artist_and_replay_gain() {
         let library = Library::parse(&json!({
             "settings": {"artwork_server": "https://artwork.ibroadcast.com/"},
             "library": {
                 "artists": {"map": {"name": 0}, "1": ["Massive Attack"], "2": ["Horace Andy"]},
                 "albums": {"map": {"name": 0, "artist_id": 1, "year": 2}, "9": ["Mezzanine", 1, 1998]},
                 "tracks": {
-                    "map": {"title": 0, "artist_id": 1, "album_id": 2, "file": 3, "artwork_id": 4, "year": 5},
-                    "5": ["Angel", 2, 9, "/128/x/5", 777, 0]
+                    "map": {"title": 0, "artist_id": 1, "album_id": 2, "file": 3, "artwork_id": 4, "year": 5, "replay_gain": 6},
+                    "5": ["Angel", 2, 9, "/128/x/5", 777, 0, "-7.25"]
                 }
             }
         }))
@@ -1627,6 +1741,7 @@ mod tests {
         let track = &library.tracks[0];
         assert_eq!((track.artwork, track.year), (777, 1998));
         assert_eq!(track.album_artist, "Massive Attack");
+        assert_eq!(track.replay_gain, Some(-7.25));
         assert_eq!(
             library.artwork_url(track.artwork, 300).as_deref(),
             Some("https://artwork.ibroadcast.com/artwork/777-300")

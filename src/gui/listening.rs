@@ -1,8 +1,18 @@
 //! Local listening state, bound to the verified iBroadcast account.
-use std::{fs::File, io::BufReader, path::PathBuf, sync::mpsc, thread};
+use std::{
+    fs::File,
+    io::BufReader,
+    path::PathBuf,
+    sync::mpsc,
+    thread,
+    time::{Instant, SystemTime},
+};
 
 use serde::{Deserialize, Serialize};
-use tagcast_player::account::{data_dir, write_private};
+use tagcast_player::{
+    CancellationToken,
+    account::{data_dir, write_private},
+};
 
 use super::queue::SavedQueue;
 
@@ -13,6 +23,7 @@ pub const HISTORY_LIMIT: usize = 250;
 pub struct Listening {
     pub queue: Option<SavedQueue>,
     pub recent: Vec<u64>,
+    pub report_plays: bool,
     pub albums: Vec<u64>,
     pub artists: Vec<String>,
     /// Songs starred in the player bar, kept on this computer only.
@@ -65,6 +76,77 @@ impl Listening {
     }
 }
 
+/// One event per actual play, even when the audio is reopened at the same position.
+#[derive(Default)]
+pub(super) struct PlayReporter {
+    current: Option<Play>,
+    pub stop: CancellationToken,
+    pub warned: bool,
+}
+
+struct Play {
+    key: u64,
+    started: SystemTime,
+    progress: f64,
+    sampled: f64,
+    attempted: bool,
+}
+
+impl PlayReporter {
+    pub fn new_play(&mut self) {
+        self.current = None;
+    }
+
+    pub fn cancel(&mut self) {
+        self.stop.cancel();
+        self.stop = CancellationToken::new();
+        self.warned = false;
+    }
+
+    pub fn restart_output(&mut self) {
+        if let Some(play) = &mut self.current {
+            play.sampled = 0.0;
+        }
+    }
+
+    pub fn set_enabled(&mut self, key: u64, listened: f64) {
+        self.cancel();
+        let attempted = self
+            .current
+            .as_ref()
+            .is_some_and(|play| play.key == key && play.attempted);
+        self.current = Some(Play {
+            key,
+            started: SystemTime::now(),
+            progress: 0.0,
+            sampled: listened,
+            attempted,
+        });
+    }
+
+    pub fn sample(&mut self, key: u64, listened: f64, first_audio: Instant) -> Option<SystemTime> {
+        if self.current.as_ref().is_none_or(|play| play.key != key) {
+            let now = SystemTime::now();
+            let started = now.checked_sub(first_audio.elapsed()).unwrap_or(now);
+            self.current = Some(Play {
+                key,
+                started,
+                progress: 0.0,
+                sampled: 0.0,
+                attempted: false,
+            });
+        }
+        let play = self.current.as_mut().unwrap();
+        play.progress += (listened - play.sampled).max(0.0);
+        play.sampled = listened;
+        if play.progress > 10.0 && !play.attempted {
+            play.attempted = true;
+            return Some(play.started);
+        }
+        None
+    }
+}
+
 fn path(owner: &str) -> Option<PathBuf> {
     let id = owner.parse::<u64>().ok().filter(|id| *id != 0)?;
     Some(data_dir()?.join(format!("listening-{id}.json")))
@@ -107,5 +189,39 @@ impl Drop for Writer {
         if let Some(worker) = self.worker.take() {
             let _ = worker.join();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reporting_counts_audio_across_output_changes_once_per_play() {
+        let mut reporter = PlayReporter::default();
+        let started = Instant::now();
+        assert_eq!(reporter.sample(1, 5.0, started), None);
+        reporter.restart_output();
+        assert_eq!(reporter.sample(1, 5.0, started), None);
+        assert!(reporter.sample(1, 5.1, started).is_some());
+        assert_eq!(reporter.sample(1, 100.0, started), None);
+        reporter.set_enabled(1, 100.0);
+        assert_eq!(reporter.sample(1, 111.0, started), None);
+
+        reporter.new_play();
+        assert!(reporter.sample(1, 11.0, started).is_some());
+        assert_eq!(reporter.sample(2, 10.0, started), None);
+        assert!(reporter.sample(2, 10.1, started).is_some());
+    }
+
+    #[test]
+    fn enabling_mid_track_only_counts_later_audio() {
+        let mut reporter = PlayReporter::default();
+        let started = Instant::now();
+        let pending = reporter.stop.clone();
+        reporter.set_enabled(1, 100.0);
+        assert!(pending.is_cancelled());
+        assert_eq!(reporter.sample(1, 110.0, started), None);
+        assert!(reporter.sample(1, 111.0, started).is_some());
     }
 }

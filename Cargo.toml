@@ -1,6 +1,6 @@
 [package]
 name = "tagcast-player"
-version = "0.7.1"
+version = "0.8.0"
 edition = "2024"
 rust-version = "1.95"
 publish = false
@@ -20,6 +20,7 @@ eframe = { version = "0.37", default-features = false, features = [
     "wayland",
     "x11",
 ] }
+chrono = { version = "0.4", default-features = false, features = ["std"] }
 semver = "1"
 sha2 = "0.10"
 fastrand = "2"
@@ -50,6 +51,9 @@ self-replace = "1.5"
 raw-window-handle = "0.6"
 keyring = { version = "3.6", default-features = false, features = ["windows-native"] }
 windows-sys = { version = "0.61", features = ["Win32_System_Console"] }
+
+[build-dependencies]
+embed-resource = "3.0"
 
 [profile.release]
 codegen-units = 1

@@ -475,13 +475,16 @@ impl<T> Drop for Job<T> {
     }
 }
 
+pub(super) fn use_lastfm(key_available: bool, shared_genres_only: bool) -> bool {
+    key_available && !shared_genres_only
+}
+
 #[derive(Default)]
 pub(super) struct Panel {
     artist: Option<(ArtistRole, String)>,
     local: Vec<(usize, String)>,
     remote: Option<Lookup<Vec<(usize, String)>>>,
     lastfm_available: bool,
-    use_lastfm: bool,
     similar_job: Option<Job<Vec<String>>>,
     subject: Option<Subject>,
     note: Option<Lookup<Option<Note>>>,
@@ -522,9 +525,7 @@ impl Panel {
         *self = Self::default();
     }
     pub fn leave(&mut self) {
-        if self.similar_job.take().is_some() {
-            self.use_lastfm = false;
-        }
+        self.similar_job = None;
         self.note_job = None;
     }
 
@@ -533,10 +534,11 @@ impl Panel {
         ui: &mut Ui,
         catalog: &Catalog,
         art: &mut Artwork,
-        role: ArtistRole,
-        key: &str,
+        artist_key: (ArtistRole, &str),
+        shared_genres_only: bool,
         actions: &mut Vec<Action>,
     ) {
+        let (role, key) = artist_key;
         let Some(artist) = catalog.artist_by_key(key, role) else {
             ui.label("Artist no longer in library");
             return;
@@ -548,8 +550,14 @@ impl Panel {
         {
             self.reset();
             self.artist = Some((role, key.to_owned()));
-            self.local = catalog.local_discovery(key, role);
             self.lastfm_available = has_key();
+            if !use_lastfm(self.lastfm_available, shared_genres_only) {
+                self.local = catalog.local_discovery(key, role);
+            }
+        }
+        let lastfm = use_lastfm(self.lastfm_available, shared_genres_only);
+        if lastfm && self.remote.is_none() && self.similar_job.is_none() {
+            self.start_similar(ui.ctx(), &artist.name);
         }
         if let Some(result) = self.similar_job.as_ref().and_then(Job::poll) {
             self.remote =
@@ -557,39 +565,61 @@ impl Panel {
             self.similar_job = None;
         }
         profile_section(ui, ("similar", key), "Similar in your library", |ui| {
-            ui.horizontal_wrapped(|ui| {
-                self.source_picker(ui, &artist.name);
-                if ui
-                    .add_enabled(
-                        self.similar_job.is_none(),
-                        egui::Button::new("Refresh suggestions").frame(false),
-                    )
-                    .clicked()
-                {
-                    if self.use_lastfm {
-                        self.start_similar(ui.ctx(), &artist.name);
+            let loaded = if lastfm {
+                self.remote.as_ref().and_then(|result| result.as_ref().ok())
+            } else {
+                Some(&self.local)
+            };
+            let refresh = ui
+                .horizontal_wrapped(|ui| {
+                    ui.label(if lastfm {
+                        "Last.fm Pro"
                     } else {
-                        self.local = catalog.local_discovery(key, role);
+                        "Shared genres"
+                    });
+                    let refresh = ui
+                        .add_enabled(
+                            self.similar_job.is_none(),
+                            egui::Button::new("Refresh suggestions").frame(false),
+                        )
+                        .clicked();
+                    if !refresh
+                        && let Some(rows) = loaded.filter(|rows| !rows.is_empty())
+                        && artist
+                            .credits(role)
+                            .is_some_and(|credits| !credits.albums.is_empty())
+                        && theme::pill(ui, Some(theme::Icon::Play), "Start artist radio", true)
+                            .clicked()
+                    {
+                        actions.push(Action::StartArtistRadio {
+                            role,
+                            key: key.to_owned(),
+                            albums: rows.iter().map(|(index, _)| *index).collect(),
+                        });
                     }
+                    refresh
+                })
+                .inner;
+            if refresh {
+                if lastfm {
+                    self.start_similar(ui.ctx(), &artist.name);
+                } else {
+                    self.local = catalog.local_discovery(key, role);
                 }
-            });
+            }
             ui.add_space(6.0);
-            let rows = if self.use_lastfm {
+            let rows = if lastfm {
                 match &self.remote {
                     None => {
                         ui.spinner();
                         return;
                     }
-                    Some(Err(e)) => {
-                        ui.label(*e);
+                    Some(Err(error)) => {
+                        ui.label(*error);
                         if ui.button("Discovery settings").clicked() {
                             actions.push(Action::OpenDiscoverySettings);
                         }
                         return;
-                    }
-                    Some(Ok(rows)) if rows.is_empty() => {
-                        ui.label("Last.fm found no matching albums in your library. Showing shared genres.");
-                        &self.local
                     }
                     Some(Ok(rows)) => {
                         ui.hyperlink_to("Similar artists from Last.fm", "https://www.last.fm/");
@@ -613,32 +643,6 @@ impl Panel {
         self.remote = None;
         let name = artist.to_owned();
         self.similar_job = Some(Job::start(ctx, move |stop| similar(stop, &name)));
-    }
-
-    fn source_picker(&mut self, ui: &mut Ui, artist: &str) {
-        if !self.lastfm_available {
-            ui.weak("Shared genres");
-            return;
-        }
-        ui.horizontal_wrapped(|ui| {
-            if ui
-                .selectable_label(!self.use_lastfm, "Shared genres")
-                .clicked()
-            {
-                self.use_lastfm = false;
-                self.similar_job = None;
-            }
-            if ui
-                .selectable_label(self.use_lastfm, "Last.fm Pro")
-                .on_hover_text("Look up this artist on Last.fm")
-                .clicked()
-            {
-                self.use_lastfm = true;
-                if self.similar_job.is_none() && !matches!(self.remote, Some(Ok(_))) {
-                    self.start_similar(ui.ctx(), artist);
-                }
-            }
-        });
     }
 
     pub fn background(
@@ -743,25 +747,9 @@ mod tests {
             if let Some(text) = contents {
                 fs::write(&path, text).unwrap();
             }
-            let mut panel = Panel {
-                lastfm_available: read_key(&path).is_ok(),
-                ..Default::default()
-            };
-            let ctx = egui::Context::default();
-            ctx.enable_accesskit();
-            let mut output = ctx.run_ui(Default::default(), |ui| panel.source_picker(ui, "Artist"));
-            output.textures_delta.clear();
-            let labels: Vec<_> = output
-                .platform_output
-                .accesskit_update
-                .unwrap()
-                .nodes
-                .into_iter()
-                .filter_map(|(_, n)| n.label().or(n.value()).map(str::to_owned))
-                .collect();
-            assert!(labels.iter().any(|label| label == "Shared genres"));
-            assert_eq!(labels.iter().any(|label| label == "Last.fm Pro"), expected);
-            assert!(!panel.use_lastfm && panel.similar_job.is_none());
+            let available = read_key(&path).is_ok();
+            assert_eq!(use_lastfm(available, false), expected);
+            assert!(!use_lastfm(available, true));
         }
     }
 
