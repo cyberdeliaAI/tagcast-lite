@@ -289,7 +289,12 @@ impl App {
     }
 
     pub(super) fn now_view(&mut self, ui: &mut Ui, actions: &mut Vec<Action>) {
-        self.now_header(ui, actions);
+        now_header(
+            ui,
+            self.queue.current.map(|_| self.sleep_timer.choice()),
+            self.radio.is_some(),
+            actions,
+        );
         let Some((track, album_name)) = self.now_track(ui.ctx()) else {
             let colors = theme::colors(ui.ctx());
             ui.centered_and_justified(|ui| {
@@ -498,72 +503,6 @@ impl App {
                 self.now_details(ui, track, album_name, actions);
             });
         });
-    }
-
-    fn now_header(&self, ui: &mut Ui, actions: &mut Vec<Action>) {
-        let colors = theme::colors(ui.ctx());
-        let wrap_controls = self.queue.current.is_some() && ui.available_width() < 555.0;
-        ui.horizontal(|ui| {
-            if theme::pill(ui, Some(Icon::ChevronDown), "Back to library", false)
-                .on_hover_text(if cfg!(target_os = "macos") {
-                    "Back to library (Esc or ⌘L)"
-                } else {
-                    "Back to library (Esc or Ctrl+L)"
-                })
-                .clicked()
-            {
-                actions.push(Action::ToggleNowPlaying);
-            }
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                let fullscreen = ui.ctx().input(|i| i.viewport().fullscreen == Some(true));
-                let tip = if fullscreen {
-                    "Leave full screen"
-                } else {
-                    "Full screen"
-                };
-                if theme::icon_button(ui, Icon::Fullscreen, 30.0, colors.muted, tip).clicked() {
-                    ui.ctx()
-                        .send_viewport_cmd(egui::ViewportCommand::Fullscreen(!fullscreen));
-                }
-                if !wrap_controls {
-                    self.now_controls(ui, actions);
-                }
-            });
-        });
-        if wrap_controls {
-            ui.with_layout(
-                Layout::right_to_left(Align::Center).with_main_wrap(true),
-                |ui| {
-                    self.now_controls(ui, actions);
-                },
-            );
-        }
-        ui.add_space(12.0);
-    }
-
-    fn now_controls(&self, ui: &mut Ui, actions: &mut Vec<Action>) {
-        if self.queue.current.is_some() {
-            let mut choice = self.sleep_timer.choice();
-            egui::ComboBox::from_id_salt("sleep-timer")
-                .selected_text(format!("Sleep timer · {}", choice.label()))
-                .show_ui(ui, |ui| {
-                    for option in [
-                        SleepChoice::Off,
-                        SleepChoice::Minutes(15),
-                        SleepChoice::Minutes(30),
-                        SleepChoice::Minutes(60),
-                        SleepChoice::Album,
-                    ] {
-                        ui.selectable_value(&mut choice, option, option.label());
-                    }
-                });
-            if choice != self.sleep_timer.choice() {
-                actions.push(Action::SetSleepTimer(choice));
-            }
-        }
-        if self.radio.is_some() && theme::pill(ui, None, "Turn off radio", false).clicked() {
-            actions.push(Action::StopArtistRadio);
-        }
     }
 
     fn now_details(
@@ -1237,9 +1176,100 @@ impl App {
     }
 }
 
+fn now_header(ui: &mut Ui, timer: Option<SleepChoice>, radio: bool, actions: &mut Vec<Action>) {
+    let colors = theme::colors(ui.ctx());
+    let wrap_controls = (timer.is_some() || radio) && ui.available_width() < 555.0;
+    ui.horizontal(|ui| {
+        if theme::pill(ui, Some(Icon::ChevronDown), "Back to library", false)
+            .on_hover_text(if cfg!(target_os = "macos") {
+                "Back to library (Esc or ⌘L)"
+            } else {
+                "Back to library (Esc or Ctrl+L)"
+            })
+            .clicked()
+        {
+            actions.push(Action::ToggleNowPlaying);
+        }
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            let fullscreen = ui.ctx().input(|i| i.viewport().fullscreen == Some(true));
+            let tip = if fullscreen {
+                "Leave full screen"
+            } else {
+                "Full screen"
+            };
+            if theme::icon_button(ui, Icon::Fullscreen, 30.0, colors.muted, tip).clicked() {
+                ui.ctx()
+                    .send_viewport_cmd(egui::ViewportCommand::Fullscreen(!fullscreen));
+            }
+            if !wrap_controls {
+                now_controls(ui, timer, radio, actions);
+            }
+        });
+    });
+    if wrap_controls {
+        // A wrapping row starts at control height. A centered layout over the
+        // remaining page would push the song below the visible area.
+        ui.horizontal_wrapped(|ui| now_controls(ui, timer, radio, actions));
+    }
+    ui.add_space(12.0);
+}
+
+fn now_controls(ui: &mut Ui, timer: Option<SleepChoice>, radio: bool, actions: &mut Vec<Action>) {
+    if let Some(current) = timer {
+        let mut choice = current;
+        egui::ComboBox::from_id_salt("sleep-timer")
+            .selected_text(format!("Sleep timer · {}", choice.label()))
+            .show_ui(ui, |ui| {
+                for option in [
+                    SleepChoice::Off,
+                    SleepChoice::Minutes(15),
+                    SleepChoice::Minutes(30),
+                    SleepChoice::Minutes(60),
+                    SleepChoice::Album,
+                ] {
+                    ui.selectable_value(&mut choice, option, option.label());
+                }
+            });
+        if choice != current {
+            actions.push(Action::SetSleepTimer(choice));
+        }
+    }
+    if radio && theme::pill(ui, None, "Turn off radio", false).clicked() {
+        actions.push(Action::StopArtistRadio);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sleep_timer_leaves_the_song_visible_in_short_windows() {
+        let ctx = egui::Context::default();
+        theme::install(&ctx);
+        for (window_width, window_height) in [(820.0, 540.0), (854.0, 540.0), (856.0, 540.0)] {
+            // Space left by the default sidebar, toolbar, player bar and page margins.
+            let page_size = vec2(
+                window_width - 236.0 - 64.0,
+                window_height - 40.0 - 86.0 - 34.0,
+            );
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), page_size)),
+                ..Default::default()
+            };
+            ctx.run_ui(input, |ui| {
+                let top = ui.cursor().top();
+                now_header(ui, Some(SleepChoice::Album), true, &mut Vec::new());
+                let song_top = ui.cursor().top() - top;
+                assert!(
+                    song_top < 100.0,
+                    "header takes {song_top} at {window_width}"
+                );
+                assert!(ui.available_height() > 270.0);
+            })
+            .drop_without_applying_deltas();
+        }
+    }
 
     #[test]
     fn now_metadata_wraps_and_aligns_as_noninteractive_text() {

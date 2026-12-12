@@ -1,5 +1,22 @@
 # Changelog
 
+## 0.8.1
+
+Save local mixes, add a song to several playlists at once, and keep search and playback controls usable in compact windows.
+
+### Added
+
+- **Local mixes.** Choose **New mix** on Home or Browse to combine a genre, release years and a minimum iBroadcast album rating. Saved mixes appear on Home for your account. Opening one finds matching songs in the current library and leaves the queue in place until you choose a playback or queue action.
+- **Multiple playlists.** Select several existing iBroadcast playlists when adding a song. Lite marks playlists that already contain it and reports the result for each selected list. Playlist write access is granted per session. ([#15](https://github.com/cyberdeliaAI/tagcast-lite/issues/15))
+
+### Improved
+
+- **Now playing.** In narrow windows, the sleep timer and radio control fit on a compact second row when needed, leaving the cover, title and artist visible in short windows.
+- **Search.** The search field moves to the toolbar when the sidebar is hidden, with extra space above it. Use ⌘F or ⌘K on macOS, or Ctrl+F or Ctrl+K on Windows and Linux.
+- **Songs.** **Date Added** gives way when the table narrows, leaving more room for song and artist names. Use the keyboard-accessible column menu to keep the date visible or sort by it while it is hidden.
+- **Sidebar.** A chevron shows when there are more sections below. The sidebar scrolls to the focused item as you navigate with the keyboard.
+- **Playback recovery.** If the stream stops, choose **Try again** to reopen the current position or **From the beginning** to restart the song. Recovery diagnostics distinguish an automatic resume attempt from a failed seek. ([#20](https://github.com/cyberdeliaAI/tagcast-lite/issues/20))
+
 ## 0.8.0
 
 Artist radio, a sleep timer and sound controls, plus more ways to explore your library.
