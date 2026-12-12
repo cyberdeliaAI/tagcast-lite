@@ -10,6 +10,7 @@ mod media;
 #[cfg(target_os = "macos")]
 mod menu;
 mod mini;
+mod mixes;
 mod now;
 mod playlist_edit;
 mod queue;
@@ -444,6 +445,8 @@ impl Settings {
 pub enum Page {
     /// The start page for browsing and rediscovering the library.
     Home,
+    NewMix,
+    Mix(String),
     Songs,
     Albums,
     Artists(ArtistRole),
@@ -475,6 +478,11 @@ fn remember(history: &mut Vec<Visit>, visit: Visit) {
     }
 }
 
+fn search_shortcut(input: &mut egui::InputState) -> bool {
+    input.consume_key(egui::Modifiers::COMMAND, Key::F)
+        || input.consume_key(egui::Modifiers::COMMAND, Key::K)
+}
+
 /// ⌘[ and ⌘] (Ctrl on Windows and Linux) go back and forward, as in a
 /// browser and as the menu items of the same name. While a text field or
 /// another control has the keyboard they do nothing, like ⌘← and ⌘→.
@@ -504,6 +512,7 @@ pub enum Action {
     /// Opens a top-level page from the sidebar. It starts a new history, so
     /// the back arrow only appears after following a link from there.
     Show(Page),
+    SaveMix(mixes::Mix),
     Back,
     /// Returns to the page that `Back` left, as in a browser.
     Forward,
@@ -534,6 +543,10 @@ pub enum Action {
     SetSleepTimer(now::SleepChoice),
     SetSound(audio::sound::Settings),
     TogglePlay,
+    RetryPlayback {
+        key: u64,
+        from_start: bool,
+    },
     Next,
     Previous,
     Seek(f64),
@@ -697,6 +710,8 @@ pub struct App {
     playlists_query: String,
     playlists_list_view: bool,
     collection_rows: Option<(Collection, Arc<Vec<usize>>)>,
+    mix_draft: mixes::Draft,
+    mix_rows: Option<Arc<Vec<usize>>>,
     /// The random albums on Home, kept until Shuffle again or a new library.
     home_picks: Option<Vec<usize>>,
     ending_handled: bool,
@@ -809,6 +824,8 @@ impl App {
             playlists_query: String::new(),
             playlists_list_view: false,
             collection_rows: None,
+            mix_draft: Default::default(),
+            mix_rows: None,
             home_picks: None,
             ending_handled: false,
             ordered_album: false,
@@ -976,6 +993,8 @@ impl App {
         self.flush_listening();
         self.listening_owner.clear();
         self.listening = listening::Listening::default();
+        self.mix_draft = Default::default();
+        self.mix_rows = None;
         self.session.close();
         self.browse = Browse::default();
         self.artist_browsers = Default::default();
@@ -1098,6 +1117,7 @@ impl App {
         }
         self.search = None;
         self.collection_rows = None;
+        self.mix_rows = None;
         self.home_picks = None;
         self.browse.rows = None;
         self.browse.album_rows = None;
@@ -1130,7 +1150,9 @@ impl App {
             self.browse = Browse::default();
             self.artist_browsers = Default::default();
         }
-        if self.listening_owner != catalog.library.owner {
+        let new_owner = self.listening_owner != catalog.library.owner;
+        if new_owner {
+            self.mix_draft = Default::default();
             self.play_reporter.cancel();
             self.play_reporter.new_play();
             self.flush_listening();
@@ -1146,6 +1168,10 @@ impl App {
             }
         }
         let valid = match &self.page {
+            Page::NewMix => !new_owner,
+            Page::Mix(name) => {
+                !new_owner && self.listening.mixes.iter().any(|mix| &mix.name == name)
+            }
             Page::Album(id) => catalog.album_index.contains_key(id),
             Page::Artist(role, key) => catalog.artist_by_key(key, *role).is_some(),
             Page::Background(subject) => {
@@ -1181,6 +1207,7 @@ impl App {
         self.forward.clear();
         self.search = None;
         self.collection_rows = None;
+        self.mix_rows = None;
         self.home_picks = None;
         self.browse.rows = None;
         self.browse.album_rows = None;
@@ -1512,6 +1539,16 @@ impl App {
             }
             Action::Go(page) => self.go(page),
             Action::Show(page) => self.show(page),
+            Action::SaveMix(mix) => {
+                if self.mixes_available() && mix.name_available(&self.listening.mixes) {
+                    let page = Page::Mix(mix.name.clone());
+                    self.listening.mixes.push(mix);
+                    self.mix_draft = Default::default();
+                    self.mark_listening();
+                    self.flush_listening();
+                    self.go(page);
+                }
+            }
             Action::Back => self.back(),
             Action::Forward => self.forward(),
             Action::Play {
@@ -1592,6 +1629,24 @@ impl App {
                 self.settings.sound = settings;
             }
             Action::TogglePlay => self.toggle_play(),
+            Action::RetryPlayback { key, from_start } => {
+                let snapshot = self.player.output.snapshot();
+                if snapshot.track_key == key
+                    && views::playback_interruption(&snapshot).is_some()
+                    && self
+                        .queue
+                        .current_entry()
+                        .is_some_and(|entry| entry.uid == key)
+                {
+                    if from_start {
+                        self.report_play(&snapshot);
+                        self.play_reporter.restart_output();
+                        self.play_current(0.0, false);
+                    } else {
+                        self.resume_current(&snapshot, false);
+                    }
+                }
+            }
             Action::Next => self.next(true),
             Action::Previous => self.previous(),
             Action::Seek(position) => {
@@ -1889,7 +1944,17 @@ impl App {
     }
 
     /// Opens a page from the sidebar and starts a new history there.
+    fn mixes_available(&self) -> bool {
+        self.fixture
+            || (!self.listening_owner.is_empty()
+                && self
+                    .catalog
+                    .as_ref()
+                    .is_some_and(|catalog| catalog.library.owner == self.listening_owner))
+    }
+
     pub fn show(&mut self, page: Page) {
+        self.mix_rows = None;
         self.now.close_lyrics_focus(&self.ctx);
         self.now_open = false;
         if self.page == Page::Search {
@@ -1907,6 +1972,7 @@ impl App {
         if page == self.page && !now_open {
             return;
         }
+        self.mix_rows = None;
         self.discovery.leave();
         let previous = std::mem::replace(&mut self.page, page);
         let visit = self.visit(previous, now_open);
@@ -1938,6 +2004,7 @@ impl App {
     }
 
     fn restore(&mut self, visit: Visit) {
+        self.mix_rows = None;
         self.discovery.leave();
         if self.page == Page::Search {
             self.query.clear();
@@ -2018,7 +2085,7 @@ impl App {
                 if input.consume_key(egui::Modifiers::COMMAND | egui::Modifiers::SHIFT, Key::M) {
                     actions.push(Action::ToggleMiniPlayer);
                 }
-                if input.consume_key(command, Key::F) || input.consume_key(command, Key::K) {
+                if search_shortcut(input) {
                     if self.mini.active() {
                         actions.push(Action::ToggleMiniPlayer);
                     }
@@ -2358,7 +2425,10 @@ impl eframe::App for App {
                         bottom: 18,
                     },
                 ))
-                .show(ui, |ui| self.fullscreen_lyrics(ui, &mut actions));
+                .show(ui, |ui| {
+                    self.playback_recovery(ui, &mut actions);
+                    self.fullscreen_lyrics(ui, &mut actions);
+                });
             self.toast(&ctx);
             for action in actions {
                 self.apply(action);
@@ -2437,7 +2507,11 @@ impl eframe::App for App {
         };
         let lights = cfg!(target_os = "macos") && self.settings.sidebar_hidden && top > 0;
         egui::Panel::top("toolbar")
-            .exact_size(views::TOOLBAR)
+            .exact_size(if self.settings.sidebar_hidden {
+                views::TOOLBAR_WITH_SEARCH
+            } else {
+                views::TOOLBAR
+            })
             .resizable(false)
             .show_separator_line(false)
             .frame(theme::panel(
@@ -2465,7 +2539,10 @@ impl eframe::App for App {
                         bottom: 24,
                     },
                 ))
-                .show(ui, |ui| self.now_view(ui, &mut actions))
+                .show(ui, |ui| {
+                    self.playback_recovery(ui, &mut actions);
+                    self.now_view(ui, &mut actions);
+                })
         } else {
             egui::CentralPanel::default()
                 .frame(theme::panel(
@@ -2477,7 +2554,10 @@ impl eframe::App for App {
                         bottom: 0,
                     },
                 ))
-                .show(ui, |ui| self.main(ui, &mut actions))
+                .show(ui, |ui| {
+                    self.playback_recovery(ui, &mut actions);
+                    self.main(ui, &mut actions);
+                })
         }
         .response
         .rect;

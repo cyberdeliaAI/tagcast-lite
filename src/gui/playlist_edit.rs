@@ -57,7 +57,7 @@ impl Selection {
 
 pub enum Intent {
     Authorize,
-    Add(u64),
+    Add,
     Close,
     Disable,
 }
@@ -66,6 +66,7 @@ pub(super) enum Reply {
     Code(String, String),
     Authorized(Result<PlaylistAccess>),
     Added(Result<Outcome>),
+    BatchAdded(Vec<PlaylistResult>),
 }
 
 #[derive(Default)]
@@ -82,7 +83,7 @@ struct Dialog {
     tracks: Vec<u64>,
     owner: String,
     query: String,
-    selected: Option<u64>,
+    selected: Vec<u64>,
     work: Work,
     feedback: Option<String>,
 }
@@ -94,6 +95,52 @@ enum Work {
         code: Option<(String, String)>,
     },
     Saving,
+    Finished(Vec<PlaylistResult>),
+}
+
+pub(super) struct PlaylistResult {
+    title: String,
+    outcome: Option<Result<Outcome>>,
+}
+
+impl PlaylistResult {
+    fn status(&self) -> String {
+        match &self.outcome {
+            Some(Ok(Outcome::Present)) => "Added".into(),
+            Some(Ok(Outcome::AlreadyPresent)) => "Already added".into(),
+            Some(Ok(Outcome::Unconfirmed)) => {
+                "Could not confirm. Check the refreshed playlist.".into()
+            }
+            Some(Err(Failure::Auth)) => "Playlist permission expired".into(),
+            Some(Err(error)) => error.to_string(),
+            None => "Not attempted".into(),
+        }
+    }
+}
+
+fn append_batch<T>(
+    targets: Vec<(String, T)>,
+    mut append: impl FnMut(&T) -> Result<Outcome>,
+) -> Vec<PlaylistResult> {
+    let mut stopped = false;
+    targets
+        .into_iter()
+        .map(|(title, target)| {
+            let outcome = (!stopped).then(|| append(&target));
+            stopped |= match &outcome {
+                Some(Ok(Outcome::Unconfirmed)) => true,
+                Some(Err(error)) => {
+                    error.temporary()
+                        || matches!(
+                            error,
+                            Failure::Auth | Failure::Cancelled | Failure::Security
+                        )
+                }
+                _ => false,
+            };
+            PlaylistResult { title, outcome }
+        })
+        .collect()
 }
 
 impl Drop for Panel {
@@ -186,10 +233,21 @@ impl Panel {
                         ui.horizontal(|ui| {
                             ui.spinner();
                             ui.label(match dialog.source {
+                                Selection::Song(_) if dialog.selected.len() > 1 => "Checking the selected playlists and adding the song…",
                                 Selection::Song(_) => "Checking the playlist and adding the song…",
                                 Selection::Album(_) => "Checking the playlist and adding the album…",
                             });
                         });
+                    }
+                    Work::Finished(results) => {
+                        egui::ScrollArea::vertical()
+                            .id_salt("add-to-playlist-results")
+                            .max_height(240.0)
+                            .show(ui, |ui| {
+                                for result in results {
+                                    ui.label(format!("{} · {}", result.title, result.status()));
+                                }
+                            });
                     }
                     Work::Idle if !dialog.still_available(catalog) => {
                         ui.label("The selection changed. Open Add to playlist again.");
@@ -209,7 +267,8 @@ impl Panel {
                 }
                 if !matches!(dialog.work, Work::Saving) {
                     ui.add_space(8.0);
-                    if ui.button("Cancel").clicked() {
+                    let label = if matches!(dialog.work, Work::Finished(_)) { "Done" } else { "Cancel" };
+                    if ui.button(label).clicked() {
                         actions.push(Action::PlaylistEdit(Intent::Close));
                     }
                 }
@@ -241,16 +300,13 @@ impl Dialog {
             ui.label("No editable playlists. Create a playlist in iBroadcast first.");
             return;
         }
-        let search = theme::search_field(
+        theme::search_field(
             ui,
             &mut self.query,
             "Search playlists",
             "add-to-playlist-search",
             ui.available_width(),
         );
-        if search.changed() {
-            self.selected = None;
-        }
         let filter = fold(self.query.trim());
         let choices = playlists
             .iter()
@@ -260,8 +316,8 @@ impl Dialog {
             .collect::<Vec<_>>();
         if choices.is_empty() {
             ui.label("No playlists match your search.");
-            return;
         }
+        let multiple = matches!(self.source, Selection::Song(_));
         egui::ScrollArea::vertical()
             .id_salt("add-to-playlist-choices")
             .max_height(200.0)
@@ -271,53 +327,69 @@ impl Dialog {
                     ui.push_id(playlist.id, |ui| {
                         let already = missing_tracks(&self.tracks, playlist.tracks.iter().copied())
                             .is_empty();
-                        let selected = self.selected == Some(playlist.id);
                         let label = if already {
                             format!("{} · Already added", playlist.title)
                         } else {
                             playlist.title.clone()
                         };
-                        let choice = egui::Button::selectable(selected, &label)
-                            .min_size(egui::vec2(ui.available_width(), 28.0))
-                            .truncate();
-                        if ui
-                            .add_enabled(!already, choice)
-                            .on_hover_text(label)
-                            .clicked()
-                        {
-                            self.selected = Some(playlist.id);
+                        let mut selected = self.selected.contains(&playlist.id);
+                        if multiple {
+                            ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Truncate);
+                            if ui
+                                .add_enabled(
+                                    !already || selected,
+                                    egui::Checkbox::new(&mut selected, &label),
+                                )
+                                .on_hover_text(label)
+                                .changed()
+                            {
+                                if selected {
+                                    self.selected.push(playlist.id);
+                                } else {
+                                    self.selected.retain(|id| *id != playlist.id);
+                                }
+                            }
+                        } else {
+                            let choice = egui::Button::selectable(selected, &label)
+                                .min_size(egui::vec2(ui.available_width(), 28.0))
+                                .truncate();
+                            if ui
+                                .add_enabled(!already, choice)
+                                .on_hover_text(label)
+                                .clicked()
+                            {
+                                self.selected = vec![playlist.id];
+                            }
                         }
                     });
                 }
             });
-        if let Some(id) = self.selected {
-            let missing = catalog
-                .playlist_index(id)
-                .map(|index| &playlists[index])
-                .filter(|playlist| playlist.editable)
-                .map_or(0, |playlist| {
-                    missing_tracks(&self.tracks, playlist.tracks.iter().copied()).len()
-                });
-            let label = match self.source {
-                Selection::Song(_) => "Add song",
-                Selection::Album(_) => {
+        let label = match (self.source, self.selected.as_slice()) {
+            (Selection::Song(_), ids) if ids.len() > 1 => {
+                format!("Add song to {} playlists", ids.len())
+            }
+            (Selection::Song(_), _) => "Add song".into(),
+            (Selection::Album(_), [id]) => {
+                if let Some(playlist) = catalog.playlist_index(*id).map(|index| &playlists[index]) {
+                    let missing =
+                        missing_tracks(&self.tracks, playlist.tracks.iter().copied()).len();
                     let already = self.tracks.len() - missing;
                     if already > 0 && missing > 0 {
                         ui.label(format!(
-                            "{} to add · {} already in this playlist",
-                            count(missing, "song", "songs"),
-                            already,
+                            "{} to add · {already} already in this playlist",
+                            count(missing, "song", "songs")
                         ));
                     }
-                    "Add album"
                 }
-            };
-            if ui
-                .add_enabled(missing > 0, egui::Button::new(label))
-                .clicked()
-            {
-                actions.push(Action::PlaylistEdit(Intent::Add(id)));
+                "Add album".into()
             }
+            (Selection::Album(_), _) => "Add album".into(),
+        };
+        if ui
+            .add_enabled(!self.selected.is_empty(), egui::Button::new(label))
+            .clicked()
+        {
+            actions.push(Action::PlaylistEdit(Intent::Add));
         }
     }
 }
@@ -364,7 +436,7 @@ impl App {
             tracks,
             owner,
             query: String::new(),
-            selected: None,
+            selected: Vec::new(),
             work: Work::Idle,
             feedback: None,
         });
@@ -374,7 +446,7 @@ impl App {
         if self.playlists.saving() {
             return;
         }
-        if matches!(intent, Intent::Add(_))
+        if matches!(intent, Intent::Add)
             && (self.install_after_save || self.updates.phase == super::updates::Phase::Installing)
         {
             self.notify("The update needs to finish before adding songs to a playlist");
@@ -439,25 +511,38 @@ impl App {
                     publish(Reply::Authorized(result));
                 });
             }
-            Intent::Add(id) if self.loading.is_none() && dialog.selected == Some(id) => {
+            Intent::Add if self.loading.is_none() && !dialog.selected.is_empty() => {
                 let Some(access) = self.playlists.access.clone() else {
                     return;
                 };
-                let Some(playlist) = catalog
-                    .playlist_index(id)
-                    .map(|index| &catalog.library.playlists[index])
-                    .filter(|playlist| playlist.editable)
-                else {
+                let targets: Option<Vec<_>> = dialog
+                    .selected
+                    .iter()
+                    .map(|&id| {
+                        let playlist = catalog
+                            .playlist_index(id)
+                            .map(|index| &catalog.library.playlists[index])
+                            .filter(|playlist| playlist.editable)?;
+                        Some((
+                            playlist.title.clone(),
+                            Target::new(catalog.library.stamp(), playlist, dialog.tracks.clone()),
+                        ))
+                    })
+                    .collect();
+                let Some(targets) = targets else {
+                    dialog.feedback =
+                        Some("A selected playlist changed. Open Add to playlist again.".into());
                     return;
                 };
-                let target = Target::new(catalog.library.stamp(), playlist, dialog.tracks.clone());
                 dialog.work = Work::Saving;
                 thread::spawn(move || {
-                    publish(Reply::Added(access.append(
-                        &account,
-                        &target,
-                        &CancellationToken::new(),
-                    )));
+                    let stop = CancellationToken::new();
+                    let append = |target: &Target| access.append(&account, target, &stop);
+                    if let [(_, target)] = targets.as_slice() {
+                        publish(Reply::Added(append(target)));
+                    } else {
+                        publish(Reply::BatchAdded(append_batch(targets, append)));
+                    }
                 });
             }
             _ => {}
@@ -484,11 +569,28 @@ impl App {
                     Err(error) => dialog.feedback = Some(error.to_string()),
                 }
             }
+            Reply::BatchAdded(results) => {
+                let reload = results
+                    .iter()
+                    .any(|entry| matches!(entry.outcome, Some(Ok(_))));
+                if results
+                    .iter()
+                    .any(|entry| matches!(entry.outcome, Some(Err(Failure::Auth))))
+                {
+                    self.playlists.disable();
+                }
+                if let Some(dialog) = &mut self.playlists.dialog {
+                    dialog.work = Work::Finished(results);
+                }
+                if reload {
+                    self.load_library(true);
+                }
+            }
             Reply::Added(result) => {
                 dialog.work = Work::Idle;
                 match result {
                     Ok(Outcome::Unconfirmed) => {
-                        dialog.selected = None;
+                        dialog.selected.clear();
                         dialog.feedback = Some(
                             "Could not confirm the change. Check the refreshed playlist before trying again.".into(),
                         );
@@ -520,5 +622,36 @@ impl App {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_batch_reports_each_list_and_never_retries_uncertain_writes() {
+        let mut attempted = Vec::new();
+        let results = append_batch(
+            ["First", "Already there", "Changed", "Uncertain", "Later"]
+                .into_iter()
+                .enumerate()
+                .map(|(index, title)| (title.to_owned(), index))
+                .collect(),
+            |&index| {
+                attempted.push(index);
+                match index {
+                    0 => Ok(Outcome::Present),
+                    1 => Ok(Outcome::AlreadyPresent),
+                    2 => Err(Failure::Invalid("The playlist changed")),
+                    _ => Ok(Outcome::Unconfirmed),
+                }
+            },
+        );
+        assert_eq!(attempted, [0, 1, 2, 3]);
+        assert_eq!(results[0].status(), "Added");
+        assert_eq!(results[1].status(), "Already added");
+        assert_eq!(results[2].status(), "The playlist changed");
+        assert_eq!(results[4].status(), "Not attempted");
     }
 }
