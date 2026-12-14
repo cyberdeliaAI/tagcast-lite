@@ -6,7 +6,7 @@ use eframe::egui::{self, RichText, Ui};
 use tagcast_player::{
     CancellationToken, Failure, Result,
     account::{
-        Session, fold,
+        Account, Session, fold,
         playlist_edit::{Outcome, PlaylistAccess, Target, missing_tracks},
     },
 };
@@ -111,7 +111,7 @@ impl PlaylistResult {
             Some(Ok(Outcome::Unconfirmed)) => {
                 "Could not confirm. Check the refreshed playlist.".into()
             }
-            Some(Err(Failure::Auth)) => "Playlist permission expired".into(),
+            Some(Err(Failure::PlaylistAuth)) => "Playlist approval needed".into(),
             Some(Err(error)) => error.to_string(),
             None => "Not attempted".into(),
         }
@@ -133,7 +133,10 @@ fn append_batch<T>(
                     error.temporary()
                         || matches!(
                             error,
-                            Failure::Auth | Failure::Cancelled | Failure::Security
+                            Failure::Auth
+                                | Failure::PlaylistAuth
+                                | Failure::Cancelled
+                                | Failure::Security
                         )
                 }
                 _ => false,
@@ -178,7 +181,15 @@ impl Panel {
     }
 
     pub fn enabled(&self) -> bool {
-        self.access.is_some()
+        self.access.as_ref().is_some_and(|access| access.enabled())
+    }
+
+    pub fn activate(&mut self, account: &Arc<Account>, owner: &str) {
+        let session = Session::default();
+        if let Some(access) = PlaylistAccess::for_account(account, owner, session.clone()) {
+            self.session = session;
+            self.access = Some(Arc::new(access));
+        }
     }
 
     pub fn show(
@@ -188,6 +199,7 @@ impl Panel {
         loading: bool,
         actions: &mut Vec<Action>,
     ) {
+        let enabled = self.enabled();
         let Some(dialog) = &mut self.dialog else {
             return;
         };
@@ -242,6 +254,7 @@ impl Panel {
                     Work::Finished(results) => {
                         egui::ScrollArea::vertical()
                             .id_salt("add-to-playlist-results")
+                            .auto_shrink([false, true])
                             .max_height(240.0)
                             .show(ui, |ui| {
                                 for result in results {
@@ -252,13 +265,13 @@ impl Panel {
                     Work::Idle if !dialog.still_available(catalog) => {
                         ui.label("The selection changed. Open Add to playlist again.");
                     }
-                    Work::Idle if self.access.is_some() => {
+                    Work::Idle if enabled => {
                         dialog.choose(ui, catalog, loading, actions);
                     }
                     Work::Idle => {
                         ui.label(
-                            "To add songs to playlists, approve library write access in iBroadcast. \
-                             Lite uses it only to add songs during this session.",
+                            "Enable playlist editing to add songs. iBroadcast asks for approval \
+                             if the current account needs it.",
                         );
                         if theme::pill(ui, None, "Enable playlist editing", true).clicked() {
                             actions.push(Action::PlaylistEdit(Intent::Authorize));
@@ -320,6 +333,7 @@ impl Dialog {
         let multiple = matches!(self.source, Selection::Song(_));
         egui::ScrollArea::vertical()
             .id_salt("add-to-playlist-choices")
+            .auto_shrink([false, true])
             .max_height(200.0)
             .show_rows(ui, 28.0, choices.len(), |ui, range| {
                 for index in range {
@@ -452,10 +466,22 @@ impl App {
             self.notify("The update needs to finish before adding songs to a playlist");
             return;
         }
+        if self.playlists.access.is_some() && !self.playlists.enabled() {
+            self.playlists.disable();
+        }
         match intent {
             Intent::Disable => {
-                self.playlists.reset();
-                self.notify("Playlist editing turned off");
+                if let (Some(Source::Account(account)), Some(catalog)) =
+                    (&self.source, &self.catalog)
+                {
+                    match PlaylistAccess::set_enabled(account, &catalog.library.owner, false) {
+                        Ok(_) => {
+                            self.playlists.reset();
+                            self.notify("Playlist editing turned off");
+                        }
+                        Err(error) => self.notify(error.to_string()),
+                    }
+                }
                 return;
             }
             Intent::Close => {
@@ -495,6 +521,18 @@ impl App {
         dialog.feedback = None;
         match intent {
             Intent::Authorize if self.playlists.access.is_none() => {
+                match PlaylistAccess::set_enabled(&account, &dialog.owner, true) {
+                    Ok(true) => {
+                        let owner = dialog.owner.clone();
+                        self.playlists.activate(&account, &owner);
+                        return;
+                    }
+                    Ok(false) => {}
+                    Err(error) => {
+                        dialog.feedback = Some(error.to_string());
+                        return;
+                    }
+                }
                 let session = Session::default();
                 self.playlists.session = session.clone();
                 let stop = CancellationToken::new();
@@ -537,7 +575,7 @@ impl App {
                 dialog.work = Work::Saving;
                 thread::spawn(move || {
                     let stop = CancellationToken::new();
-                    let append = |target: &Target| access.append(&account, target, &stop);
+                    let append = |target: &Target| access.append(target, &stop);
                     if let [(_, target)] = targets.as_slice() {
                         publish(Reply::Added(append(target)));
                     } else {
@@ -575,7 +613,7 @@ impl App {
                     .any(|entry| matches!(entry.outcome, Some(Ok(_))));
                 if results
                     .iter()
-                    .any(|entry| matches!(entry.outcome, Some(Err(Failure::Auth))))
+                    .any(|entry| matches!(entry.outcome, Some(Err(Failure::PlaylistAuth))))
                 {
                     self.playlists.disable();
                 }
@@ -609,13 +647,10 @@ impl App {
                         self.notify(message);
                         self.load_library(true);
                     }
-                    Err(Failure::Auth) => {
+                    Err(error @ Failure::PlaylistAuth) => {
                         self.playlists.disable();
                         if let Some(dialog) = &mut self.playlists.dialog {
-                            dialog.feedback = Some(
-                                "iBroadcast refused playlist access. Enable it again to continue."
-                                    .into(),
-                            );
+                            dialog.feedback = Some(error.to_string());
                         }
                     }
                     Err(error) => dialog.feedback = Some(error.to_string()),
@@ -628,6 +663,71 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_playlist_scrollbar_stays_at_the_right_edge_with_short_names() {
+        use tagcast_player::account::{Library, Playlist};
+
+        let mut library = Library::default();
+        library.playlists = (1..=12)
+            .map(|id| Playlist {
+                id,
+                artwork: 0,
+                title: format!("Mix {id}"),
+                description: String::new(),
+                tracks: Vec::new(),
+                folder: false,
+                editable: true,
+            })
+            .collect();
+        let catalog = Catalog::with_ignore_the(library, false);
+        let mut dialog = Dialog {
+            source: Selection::Song(42),
+            label: "Track".into(),
+            tracks: vec![42],
+            owner: "1".into(),
+            query: String::new(),
+            selected: Vec::new(),
+            work: Work::Idle,
+            feedback: None,
+        };
+        let ctx = egui::Context::default();
+        theme::install(&ctx);
+        ctx.enable_accesskit();
+        ctx.all_styles_mut(|style| style.animation_time = 0.0);
+        let mut right = 0.0;
+        let mut output = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(440.0, 330.0),
+                )),
+                ..Default::default()
+            },
+            |ui| {
+                ui.set_width(400.0);
+                right = ui.available_rect_before_wrap().right();
+                dialog.choose(ui, &catalog, false, &mut Vec::new());
+            },
+        );
+        output.textures_delta.clear();
+        let scrollbar = output
+            .platform_output
+            .accesskit_update
+            .unwrap()
+            .nodes
+            .into_iter()
+            .find_map(|(_, node)| {
+                (node.role() == egui::accesskit::Role::ScrollBar)
+                    .then(|| node.bounds())
+                    .flatten()
+            })
+            .expect("a long list displays a scrollbar");
+        assert!(
+            (scrollbar.x1 as f32 - right).abs() <= 16.0,
+            "{scrollbar:?} vs {right}"
+        );
+    }
 
     #[test]
     fn a_batch_reports_each_list_and_never_retries_uncertain_writes() {

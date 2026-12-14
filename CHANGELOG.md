@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.8.2
+
+Keep playlist editing enabled between sessions and make the playlist picker easier to scroll.
+
+- **Playlist permission.** Lite requests permission to add songs to playlists during iBroadcast sign-in and remembers it for that account after you quit. If you already signed in with read access, approve playlist editing once when prompted. You can turn it off in **Settings → Account**. ([#26](https://github.com/cyberdeliaAI/tagcast-lite/issues/26))
+- **Add to playlist.** The scrollbar stays at the right edge of the dialog, even when playlist names are short. ([#25](https://github.com/cyberdeliaAI/tagcast-lite/issues/25))
+
 ## 0.8.1
 
 Save local mixes, add a song to several playlists at once, and keep search and playback controls usable in compact windows.

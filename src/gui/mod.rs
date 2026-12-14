@@ -1152,6 +1152,9 @@ impl App {
         }
         let new_owner = self.listening_owner != catalog.library.owner;
         if new_owner {
+            if let Some(Source::Account(account)) = &self.source {
+                self.playlists.activate(account, &catalog.library.owner);
+            }
             self.mix_draft = Default::default();
             self.play_reporter.cancel();
             self.play_reporter.new_play();
@@ -2717,7 +2720,7 @@ impl App {
                                 ui.add_space(18.0);
                                 match (code, busy) {
                                     (Some((uri, user_code)), true) => {
-                                        ui.label(RichText::new("Approve Tagcast in iBroadcast. Confirm this code, or enter it if asked.").color(colors.muted));
+                                        ui.label(RichText::new("Approve Tagcast Lite in iBroadcast. Confirm this code, or enter it if asked.").color(colors.muted));
                                         ui.add_space(6.0);
                                         ui.label(RichText::new(user_code).font(theme::strong(theme::Size::DISPLAY)).color(colors.play));
                                         ui.add_space(12.0);
@@ -2753,7 +2756,7 @@ impl App {
                                             ui.label(RichText::new(error).color(colors.error));
                                             ui.add_space(10.0);
                                         } else {
-                                            ui.label(RichText::new("Sign in with a device code to read your library.").color(colors.muted));
+                                            ui.label(RichText::new("Sign in to browse your library and add songs to playlists.").color(colors.muted));
                                             ui.add_space(10.0);
                                         }
                                         if theme::pill(ui, None, "Sign in with iBroadcast", true).clicked() {

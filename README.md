@@ -14,7 +14,7 @@
 </p>
 
 Tagcast Lite brings your [iBroadcast](https://www.ibroadcast.com/) music library,
-queue and playback controls together in one native player with read-only access by default. Downloads
+queue and playback controls together in one native player. Downloads
 include the player and audio decoders. First-time sign-in opens in your browser.
 
 ## Download and install
@@ -101,8 +101,8 @@ Screenshots from Tagcast Lite v0.7.0.
 
 Click **Sign in with iBroadcast**, then **Open iBroadcast** to approve Tagcast Lite
 in your browser. Compare the code shown in Lite with the one in your browser, or enter
-it if iBroadcast asks. The player only asks for
-library and account read access. After that it opens straight into your
+it if iBroadcast asks. The player requests library and account read access and
+library write access for adding songs to playlists. After that it opens straight into your
 library from a verified, account-bound local copy and checks iBroadcast for changes in the background. Older sign-ins are bound to their account after their first successful status response.
 
 When upgrading from 0.3.6 or earlier, sign in once to authorize Tagcast Lite's
@@ -206,9 +206,9 @@ locally saved favourites, queue and listening history.
   in **Now playing**, on a song in **Songs**, or on an album's track list. On an album page or
   album tile, including inside **Browse → Genres**, use **More → Add to playlist…** to add
   the whole album to one existing iBroadcast playlist. Lite appends missing songs in disc
-  and track order. The first use in a session asks you to approve library write access with
-  your existing account. Lite uses that access only for adding songs. Turn it off under
-  **Settings → Account** or quit Lite to discard the editing session.
+  and track order. The iBroadcast sign-in asks for library write access to add songs to playlists.
+  Lite remembers the permission with your sign-in. If you already signed in with read access,
+  approve playlist editing once when prompted. Turn playlist editing off in **Settings → Account**.
 - **Quality:** 128 kbps is the default. With Premium, the format pill and
   **Settings → Playback** offer 96, 192, 256 and 320 kbps and Original. A change restarts the current
   track at the same position. If the stream stops and cannot resume, choose **Try again**

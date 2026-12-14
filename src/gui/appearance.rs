@@ -859,9 +859,9 @@ impl SettingsWindow {
                 (true, false) => "iBroadcast Free",
             };
             let detail = if state.playlist_edits {
-                "Signed in. Playlist editing is enabled for this session."
+                "Signed in. Playlist editing is enabled."
             } else {
-                "Signed in with read access."
+                "Signed in. Playlist editing is off."
             };
             let detail = (detail, colors.muted);
             row(ui, plan, Some(detail), |ui| {
