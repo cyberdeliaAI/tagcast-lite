@@ -26,7 +26,7 @@ pub use album_sets::AlbumSet;
 
 // Public OAuth identifier for Tagcast Lite's own iBroadcast registration.
 const CLIENT_ID: &str = "cbd63f6de5f511f1b50eb49691aa2236";
-const SCOPES: &str = "user.library:read user.account:read";
+const SCOPES: &str = "user.library:read user.account:read user.library:write";
 const OAUTH: &str = "https://oauth.ibroadcast.com";
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 const KEYCHAIN_SERVICE: &str = "nl.cyberdelia.tagcast-player";
@@ -161,8 +161,10 @@ struct Tokens {
     expires: u64,
     #[serde(default)]
     owner: String,
-    #[serde(skip)]
+    #[serde(default)]
     playlist_write: bool,
+    #[serde(default)]
+    playlist_editing_off: bool,
 }
 
 #[derive(Deserialize)]
@@ -257,7 +259,7 @@ fn now() -> u64 {
         .as_secs()
 }
 
-fn grant(data: Grant, prior: Option<&Tokens>) -> Result<Tokens> {
+fn grant(data: Grant, prior: Option<&Tokens>, requested_write: bool) -> Result<Tokens> {
     let refresh = data
         .refresh_token
         .unwrap_or_else(|| prior.map_or_else(String::new, |tokens| tokens.refresh.clone()));
@@ -269,7 +271,8 @@ fn grant(data: Grant, prior: Option<&Tokens>) -> Result<Tokens> {
             .iter()
             .any(|scope| scope == playlist_edit::WRITE_SCOPE),
         Some(_) => false,
-        None => prior.is_some_and(|tokens| tokens.playlist_write),
+        // OAuth omits scope when it matches the request or the prior grant.
+        None => prior.map_or(requested_write, |tokens| tokens.playlist_write),
     };
     if data.access_token.is_empty() || refresh.is_empty() || data.expires_in == 0 {
         return Err(Failure::Auth);
@@ -280,6 +283,7 @@ fn grant(data: Grant, prior: Option<&Tokens>) -> Result<Tokens> {
         expires: now().saturating_add(data.expires_in),
         owner: String::new(),
         playlist_write,
+        playlist_editing_off: prior.is_some_and(|tokens| tokens.playlist_editing_off),
     })
 }
 
@@ -411,6 +415,9 @@ impl Account {
                 return grant(
                     serde_json::from_value(value).map_err(|_| Failure::Auth)?,
                     None,
+                    scopes
+                        .split_whitespace()
+                        .any(|scope| scope == playlist_edit::WRITE_SCOPE),
                 );
             }
             match value["error"].as_str() {
@@ -475,10 +482,12 @@ impl Account {
         let mut next = grant(
             serde_json::from_value(data).map_err(|_| Failure::Auth)?,
             Some(&current),
+            false,
         )?;
         self.session.publish(|| {
             let mut tokens = self.tokens.lock().unwrap();
             next.owner.clone_from(&tokens.owner);
+            next.playlist_editing_off = tokens.playlist_editing_off;
             *tokens = next.clone();
             if self.persist_tokens {
                 save_tokens(&self.client_id, &next)?;
@@ -594,6 +603,9 @@ impl Account {
         self.session.publish(|| {
             let mut tokens = self.tokens.lock().unwrap();
             if tokens.owner != stamp.owner {
+                if !tokens.owner.is_empty() {
+                    tokens.playlist_editing_off = false;
+                }
                 tokens.owner.clone_from(&stamp.owner);
                 save_tokens(&self.client_id, &tokens)?;
             }

@@ -16,6 +16,7 @@ pub enum Failure {
     Network,
     Security,
     Auth,
+    PlaylistAuth,
     Http(u16),
     Unsupported,
     Invalid(&'static str),
@@ -39,6 +40,9 @@ impl fmt::Display for Failure {
             Self::Network => f.write_str("The iBroadcast connection was interrupted"),
             Self::Security => f.write_str("Could not verify the secure iBroadcast connection"),
             Self::Auth => f.write_str("iBroadcast refused the session. Sign in again"),
+            Self::PlaylistAuth => {
+                f.write_str("iBroadcast refused playlist access. Enable it again to continue.")
+            }
             Self::Http(status) => write!(f, "iBroadcast returned HTTP {status}"),
             Self::Unsupported => f.write_str("This audio format or stream is unsupported"),
             Self::Invalid(message) => f.write_str(message),

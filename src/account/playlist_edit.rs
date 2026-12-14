@@ -1,15 +1,15 @@
-//! An explicitly granted, temporary connection that can only append to playlists.
+//! Append to playlists using the signed-in account’s library write scope.
 
 use std::collections::HashSet;
 
 use super::*;
 
 pub(super) const WRITE_SCOPE: &str = "user.library:write";
-const PLAYLIST_SCOPES: &str = "user.library:read user.account:read user.library:write";
 
 pub struct PlaylistAccess {
-    account: Account,
+    account: Arc<Account>,
     owner: String,
+    session: Session,
 }
 
 pub struct Target {
@@ -65,17 +65,44 @@ pub enum Outcome {
 }
 
 impl PlaylistAccess {
+    pub fn for_account(account: &Arc<Account>, owner: &str, session: Session) -> Option<Self> {
+        let tokens = account.tokens.lock().unwrap();
+        (grant_matches(&tokens, owner) && !tokens.playlist_editing_off).then(|| Self {
+            account: account.clone(),
+            owner: owner.to_owned(),
+            session,
+        })
+    }
+
+    pub fn set_enabled(account: &Account, owner: &str, enabled: bool) -> Result<bool> {
+        account.session.publish(|| {
+            let mut stored = account.tokens.lock().unwrap();
+            if !grant_matches(&stored, owner) {
+                return Ok(false);
+            }
+            let editing_off = !enabled;
+            if stored.playlist_editing_off == editing_off {
+                return Ok(true);
+            }
+            let mut next = stored.clone();
+            next.playlist_editing_off = editing_off;
+            save_tokens(&account.client_id, &next)?;
+            *stored = next;
+            Ok(true)
+        })
+    }
+
     pub fn authorize(
-        read_account: &Account,
+        read_account: &Arc<Account>,
         owner: &str,
         session: Session,
         stop: &CancellationToken,
         display: impl Fn(&str, &str),
     ) -> Result<Self> {
-        let mut tokens = Account::device_login(
+        let tokens = Account::device_login(
             &read_account.http,
             &read_account.client_id,
-            PLAYLIST_SCOPES,
+            SCOPES,
             stop,
             display,
         )?;
@@ -84,22 +111,39 @@ impl PlaylistAccess {
                 "iBroadcast did not grant library write access",
             ));
         }
-        tokens.owner = owner.to_owned();
-        let account = Account {
+        // Verify the identity of the newly approved grant before replacing the
+        // current read-only credentials. This temporary account never saves them.
+        let temporary = Account {
             http: read_account.http.clone(),
             client_id: read_account.client_id.clone(),
             tokens: Mutex::new(tokens),
             refresh_gate: Mutex::new(()),
             persist_tokens: false,
-            session,
+            session: session.clone(),
         };
-        let status = account.read_api(stop, "status")?;
+        let status = temporary.read_api(stop, "status")?;
         check_owner(&LibraryStamp::from_status(&status)?, owner)?;
-        read_account.session.publish(|| Ok(()))?;
-        account.session.publish(|| Ok(()))?;
+        let mut next = temporary.tokens.into_inner().unwrap();
+        if !next.playlist_write {
+            return Err(Failure::PlaylistAuth);
+        }
+        next.owner = owner.to_owned();
+        let _gate = read_account.refresh_gate.lock().unwrap();
+        read_account.session.publish(|| {
+            session.publish(|| {
+                let mut current = read_account.tokens.lock().unwrap();
+                if stop.is_cancelled() || current.owner != owner {
+                    return Err(Failure::Cancelled);
+                }
+                save_tokens(&read_account.client_id, &next)?;
+                *current = next;
+                Ok(())
+            })
+        })?;
         Ok(Self {
-            account,
+            account: read_account.clone(),
             owner: owner.to_owned(),
+            session,
         })
     }
 
@@ -107,21 +151,34 @@ impl PlaylistAccess {
         self.owner == owner
     }
 
-    pub fn append(
-        &self,
-        read_account: &Account,
-        target: &Target,
-        stop: &CancellationToken,
-    ) -> Result<Outcome> {
+    pub fn enabled(&self) -> bool {
+        let tokens = self.account.tokens.lock().unwrap();
+        grant_matches(&tokens, &self.owner) && !tokens.playlist_editing_off
+    }
+
+    fn reject_write_grant(&self, used: &Tokens) -> Result<Outcome> {
+        let _gate = self.account.refresh_gate.lock().unwrap();
+        self.account.session.publish(|| {
+            let mut current = self.account.tokens.lock().unwrap();
+            if current.access == used.access && current.owner == self.owner {
+                current.playlist_write = false;
+                save_tokens(&self.account.client_id, &current)?;
+            }
+            Err(Failure::PlaylistAuth)
+        })
+    }
+
+    pub fn append(&self, target: &Target, stop: &CancellationToken) -> Result<Outcome> {
         check_owner(&target.library, &self.owner)?;
-        let status = read_account.read_api(stop, "status")?;
+        self.session.publish(|| Ok(()))?;
+        let status = self.account.read_api(stop, "status")?;
         let stamp = LibraryStamp::from_status(&status)?;
         check_owner(&stamp, &self.owner)?;
         let refreshed;
         let missing = if !stamp.revision.is_empty() && stamp == target.library {
             &target.missing
         } else {
-            let library = read_account.read_api(stop, "library")?;
+            let library = self.account.read_api(stop, "library")?;
             refreshed = inspect(&library, target)?;
             &refreshed
         };
@@ -129,10 +186,10 @@ impl PlaylistAccess {
             return Ok(Outcome::AlreadyPresent);
         }
         let tokens = self.account.live_tokens(stop)?;
-        if !tokens.playlist_write {
-            return Err(Failure::Auth);
+        if !grant_matches(&tokens, &self.owner) || tokens.playlist_editing_off {
+            return Err(Failure::PlaylistAuth);
         }
-        read_account.session.publish(|| Ok(()))?;
+        self.session.publish(|| Ok(()))?;
         self.account.session.publish(|| Ok(()))?;
         if stop.is_cancelled() {
             return Err(Failure::Cancelled);
@@ -157,8 +214,10 @@ impl PlaylistAccess {
                 .object::<Value>(stop, response, 4 * 1024 * 1024)
         });
         match receipt {
-            Err(Failure::Auth) => return Err(Failure::Auth),
-            Ok(value) if value["authenticated"] == false => return Err(Failure::Auth),
+            Err(Failure::Auth) => return self.reject_write_grant(&tokens),
+            Ok(value) if value["authenticated"] == false => {
+                return self.reject_write_grant(&tokens);
+            }
             Ok(value) if value["result"] == false => {
                 return Err(Failure::Invalid("iBroadcast declined the playlist change"));
             }
@@ -172,7 +231,8 @@ impl PlaylistAccess {
             }
             _ => {}
         }
-        let present = read_account
+        let present = self
+            .account
             .read_api(stop, "library")
             .and_then(|library| inspect(&library, target))
             .is_ok_and(|missing| missing.is_empty());
@@ -182,6 +242,10 @@ impl PlaylistAccess {
             Outcome::Unconfirmed
         })
     }
+}
+
+fn grant_matches(tokens: &Tokens, owner: &str) -> bool {
+    tokens.playlist_write && !owner.is_empty() && tokens.owner == owner
 }
 
 fn check_owner(stamp: &LibraryStamp, owner: &str) -> Result<()> {
@@ -234,7 +298,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn only_a_granted_scope_allows_writes_and_refresh_honours_scope_changes() {
+    fn playlist_scope_survives_restart_and_refresh_for_the_same_account() {
         let response = |scope: Value| {
             serde_json::from_value(json!({
                 "access_token": "fixture",
@@ -244,32 +308,53 @@ mod tests {
             }))
             .unwrap()
         };
-        assert!(!SCOPES.split_whitespace().any(|scope| scope == WRITE_SCOPE));
+        let read = "user.library:read user.account:read";
+        assert!(SCOPES.split_whitespace().any(|scope| scope == WRITE_SCOPE));
         assert!(
-            PLAYLIST_SCOPES
-                .split_whitespace()
-                .any(|scope| scope == WRITE_SCOPE)
-        );
-        assert!(!grant(response(json!(SCOPES)), None).unwrap().playlist_write);
-        assert!(!grant(response(Value::Null), None).unwrap().playlist_write);
-        let write = grant(response(json!([WRITE_SCOPE])), None).unwrap();
-        assert!(write.playlist_write);
-        assert!(
-            grant(response(Value::Null), Some(&write))
+            !grant(response(json!(read)), None, true)
                 .unwrap()
                 .playlist_write
         );
         assert!(
-            !grant(response(json!([SCOPES])), Some(&write))
+            !grant(response(Value::Null), None, false)
                 .unwrap()
                 .playlist_write
         );
+        let mut write = grant(response(Value::Null), None, true).unwrap();
+        write.owner = "42".into();
         let stored = serde_json::to_value(&write).unwrap();
+        let restored: Tokens = serde_json::from_value(stored.clone()).unwrap();
+        assert!(grant_matches(&restored, "42"));
+        assert!(!grant_matches(&restored, "43"));
+        assert!(!grant_matches(&restored, ""));
         assert!(
-            !serde_json::from_value::<Tokens>(stored)
+            grant(response(Value::Null), Some(&restored), false)
                 .unwrap()
                 .playlist_write
         );
+        assert!(
+            !grant(response(json!([read])), Some(&restored), false)
+                .unwrap()
+                .playlist_write
+        );
+
+        let mut disabled = restored;
+        disabled.playlist_editing_off = true;
+        let restored: Tokens =
+            serde_json::from_slice(&serde_json::to_vec(&disabled).unwrap()).unwrap();
+        assert!(restored.playlist_editing_off);
+        assert!(
+            grant(response(Value::Null), Some(&restored), false)
+                .unwrap()
+                .playlist_editing_off
+        );
+
+        let mut old = stored;
+        old.as_object_mut().unwrap().remove("playlist_write");
+        old.as_object_mut().unwrap().remove("playlist_editing_off");
+        let old: Tokens = serde_json::from_value(old).unwrap();
+        assert!(!grant_matches(&old, "42"));
+        assert!(!old.playlist_editing_off);
     }
 
     #[test]
