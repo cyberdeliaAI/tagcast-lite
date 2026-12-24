@@ -28,6 +28,7 @@ pub struct Listening {
     pub artists: Vec<String>,
     /// Songs starred in the player bar, kept on this computer only.
     pub tracks: Vec<u64>,
+    pub mixes: Vec<super::mixes::Mix>,
 }
 
 impl Listening {

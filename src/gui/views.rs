@@ -61,6 +61,7 @@ pub(super) struct ColumnPrefs {
     pub album: bool,
     pub year: bool,
     pub added: bool,
+    pub pin_added: bool,
     /// Relative widths of the title, artist and album columns.
     pub widths: [f32; 3],
 }
@@ -72,6 +73,7 @@ impl Default for ColumnPrefs {
             album: true,
             year: true,
             added: true,
+            pin_added: false,
             widths: [3.0, 2.0, 2.0],
         }
     }
@@ -83,6 +85,8 @@ const MIN_SHARE: f32 = 0.6;
 const ACTIONS: f32 = 52.0;
 /// Narrow lists float row actions over the text and Songs leaves out Year.
 const NARROW_LIST: f32 = 640.0;
+/// Reserve the date column on narrower tables only when it is pinned.
+const NARROW_DATE: f32 = 560.0;
 
 enum RowEvent {
     Play(usize),
@@ -137,7 +141,7 @@ impl Columns {
     fn new(left: f32, width: f32, style: ListStyle, prefs: &ColumnPrefs) -> Self {
         let artist_on = style.artist && prefs.artist;
         let album_on = style.album && prefs.album;
-        let added_on = style.added && prefs.added;
+        let added_on = style.added && prefs.added && (width >= NARROW_DATE || prefs.pin_added);
         let floating = width < NARROW_LIST;
         let year_on = style.year && prefs.year && (!style.added || !floating);
         let [title_share, artist_share, album_share] = prefs.widths.map(|w| w.max(MIN_SHARE));
@@ -335,37 +339,87 @@ fn header_row(
             prefs.widths[right_index] = defaults[right_index];
         }
     }
-    header.context_menu(|ui| {
-        ui.set_min_width(170.0);
-        ui.label(
-            RichText::new("COLUMNS")
-                .font(strong(Size::MICRO))
-                .color(colors.faint),
+    let mut menu = |ui: &mut Ui| {
+        column_menu(ui, style, sort, prefs, &mut clicked);
+    };
+    if style.added && style.number == Number::Cover {
+        let position = pos2(cols.number.min, rect.center().y - 12.0);
+        let button_rect = Rect::from_min_size(position, Vec2::splat(24.0));
+        let mut child = ui.new_child(
+            UiBuilder::new()
+                .id_salt("column-menu")
+                .max_rect(button_rect),
         );
-        if style.artist {
-            ui.checkbox(&mut prefs.artist, "Artist");
+        let button = theme::icon_button(
+            &mut child,
+            Icon::More,
+            24.0,
+            colors.muted,
+            "Choose song columns",
+        );
+        let menu_id = button.id.with("popup");
+        let was_open = egui::Popup::is_id_open(ui.ctx(), menu_id);
+        egui::Popup::menu(&button).id(menu_id).show(&mut menu);
+        if was_open
+            && !egui::Popup::is_id_open(ui.ctx(), menu_id)
+            && ui.input(|input| input.key_pressed(egui::Key::Escape))
+        {
+            button.request_focus();
         }
-        if style.album {
-            ui.checkbox(&mut prefs.album, "Album");
-        }
-        if style.year {
-            ui.checkbox(&mut prefs.year, "Year");
-        }
-        if style.added {
-            ui.checkbox(&mut prefs.added, "Date Added");
-        }
-        ui.separator();
-        if ui.button("Reset column widths").clicked() {
-            prefs.widths = ColumnPrefs::default().widths;
-            ui.close();
-        }
-    });
+    }
+    header.context_menu(&mut menu);
     ui.painter().hline(
         rect.x_range(),
         rect.bottom() - 0.5,
         Stroke::new(1.0, colors.line),
     );
+    if let Some((SongSort::Added, descending)) = sort
+        && cols.added.is_none()
+    {
+        let direction = if descending { "↓" } else { "↑" };
+        ui.weak(format!("Sorted by Date Added {direction}"));
+    }
     clicked
+}
+
+fn column_menu(
+    ui: &mut Ui,
+    style: ListStyle,
+    sort: Option<(SongSort, bool)>,
+    prefs: &mut ColumnPrefs,
+    clicked: &mut Option<SongSort>,
+) {
+    ui.set_min_width(170.0);
+    ui.label(
+        RichText::new("COLUMNS")
+            .font(strong(Size::MICRO))
+            .color(theme::colors(ui.ctx()).faint),
+    );
+    if style.artist {
+        ui.checkbox(&mut prefs.artist, "Artist");
+    }
+    if style.album {
+        ui.checkbox(&mut prefs.album, "Album");
+    }
+    if style.year {
+        ui.checkbox(&mut prefs.year, "Year");
+    }
+    if style.added {
+        ui.checkbox(&mut prefs.added, "Date Added");
+        ui.add_enabled(
+            prefs.added,
+            egui::Checkbox::new(&mut prefs.pin_added, "Keep Date Added on narrow lists"),
+        );
+        if sort.is_some() && ui.button("Sort by Date Added").clicked() {
+            *clicked = Some(SongSort::Added);
+            ui.close();
+        }
+    }
+    ui.separator();
+    if ui.button("Reset column widths").clicked() {
+        prefs.widths = ColumnPrefs::default().widths;
+        ui.close();
+    }
 }
 
 /// The menu for a song row, from right-click or its ⋯ button.
@@ -1591,6 +1645,9 @@ pub(super) const TOOLBAR: f32 = if cfg!(target_os = "macos") {
 } else {
     44.0
 };
+/// Extra breathing room around the search field when it moves to the toolbar.
+const TOOLBAR_SEARCH_INSET: f32 = 4.0;
+pub(super) const TOOLBAR_WITH_SEARCH: f32 = TOOLBAR + 2.0 * TOOLBAR_SEARCH_INSET;
 /// The vertical centre of the toolbar buttons, from the top of the window.
 const TOOLBAR_LINE: f32 = if cfg!(target_os = "macos") {
     20.0
@@ -1655,6 +1712,83 @@ fn toolbar_button(
     } else {
         response
     }
+}
+
+fn library_search_input(ui: &mut Ui, text: &mut String, searching: bool, focus: bool) -> bool {
+    let colors = theme::colors(ui.ctx());
+    // An accent outline while the results are on screen.
+    let outline = if searching {
+        Stroke::new(1.5, colors.accent_text)
+    } else {
+        Stroke::new(1.0, Color32::TRANSPARENT)
+    };
+    let search_frame = egui::Frame::new()
+        .fill(colors.surface)
+        .stroke(outline)
+        .corner_radius(8)
+        .inner_margin(egui::Margin::symmetric(8, 3));
+    search_frame
+        .show(ui, |ui| {
+            ui.horizontal(|ui| {
+                let (rect, _) = ui.allocate_exact_size(Vec2::splat(16.0), Sense::hover());
+                paint_icon(ui.painter(), rect, Icon::Search, colors.muted);
+                let id = Id::unique("library-search");
+                if focus {
+                    ui.memory_mut(|memory| memory.request_focus(id));
+                }
+                let focused = ui.memory(|memory| memory.has_focus(id));
+                let hint = text.is_empty() && !focused;
+                let shortcut = hint.then(|| {
+                    let keys = if cfg!(target_os = "macos") {
+                        "⌘K"
+                    } else {
+                        "Ctrl K"
+                    };
+                    ui.painter()
+                        .layout_no_wrap(keys.to_owned(), regular(Size::MICRO), colors.faint)
+                });
+                // Decided before typing changes the text: a Clear button that
+                // appeared in the same frame as the first letter would push the
+                // row past the sidebar, and the sidebar keeps that larger width.
+                let clear = !text.is_empty();
+                let right = match &shortcut {
+                    _ if clear => 30.0,
+                    Some(galley) => galley.size().x + 10.0 + ui.spacing().item_spacing.x,
+                    None => 0.0,
+                };
+                let edit = egui::TextEdit::singleline(text)
+                    .id(id)
+                    .hint_text(RichText::new("Search").color(colors.faint))
+                    .frame(egui::Frame::NONE)
+                    .margin(egui::Margin::symmetric(2, 6))
+                    .align(Align2::LEFT_CENTER)
+                    .desired_width(ui.available_width() - right);
+                let response = ui.add(edit);
+                if let Some(galley) = shortcut {
+                    let size = galley.size() + vec2(10.0, 4.0);
+                    let (cap, _) = ui.allocate_exact_size(size, Sense::hover());
+                    ui.painter().rect_stroke(
+                        cap,
+                        CornerRadius::same(4),
+                        Stroke::new(1.0, colors.line),
+                        egui::StrokeKind::Inside,
+                    );
+                    ui.painter()
+                        .galley(cap.center() - galley.size() / 2.0, galley, colors.faint);
+                }
+                if clear
+                    && theme::icon_button(ui, Icon::Close, 20.0, colors.muted, "Clear search")
+                        .clicked()
+                {
+                    text.clear();
+                    true
+                } else {
+                    response.changed()
+                }
+            })
+            .inner
+        })
+        .inner
 }
 
 /// "Hide sidebar (⌥⌘S)" and the like.
@@ -2783,12 +2917,7 @@ impl App {
             };
         let bottom = ui.max_rect().bottom();
         let room = (bottom - footer_height - ui.cursor().top() - 6.0).max(0.0);
-        egui::ScrollArea::vertical()
-            .id_salt("library-navigation")
-            .auto_shrink([false, false])
-            .max_height(room)
-            .min_scrolled_height(room)
-            .show(ui, |ui| self.nav_groups(ui, actions));
+        scroll_navigation(ui, room, |ui| self.nav_groups(ui, actions));
         let max = ui.max_rect();
         let footer = Rect::from_min_max(
             pos2(max.left(), bottom - footer_height),
@@ -2800,98 +2929,23 @@ impl App {
     }
 
     fn search_field(&mut self, ui: &mut Ui, actions: &mut Vec<Action>) {
-        let colors = theme::colors(ui.ctx());
-        // An accent outline while the results are on screen.
-        let outline = if self.page == Page::Search {
-            Stroke::new(1.5, colors.accent_text)
+        // The query shows only while displaying its results. Typing on
+        // another page starts a new search.
+        let searching = self.page == Page::Search;
+        let text = if searching {
+            &mut self.query
         } else {
-            Stroke::new(1.0, Color32::TRANSPARENT)
+            &mut self.search_draft
         };
-        let search_frame = egui::Frame::new()
-            .fill(colors.surface)
-            .stroke(outline)
-            .corner_radius(8)
-            .inner_margin(egui::Margin::symmetric(8, 3));
-        search_frame.show(ui, |ui| {
-            ui.horizontal(|ui| {
-                let (rect, _) = ui.allocate_exact_size(Vec2::splat(16.0), Sense::hover());
-                paint_icon(ui.painter(), rect, Icon::Search, colors.muted);
-                // The query shows only while its results are on screen, so
-                // another page never looks filtered. Typing elsewhere starts a new search.
-                let searching = self.page == Page::Search;
-                let text = if searching {
-                    &mut self.query
-                } else {
-                    &mut self.search_draft
-                };
-                let id = Id::unique("sidebar-search");
-                let focused = ui.memory(|memory| memory.has_focus(id));
-                let hint = text.is_empty() && !focused;
-                let shortcut = hint.then(|| {
-                    let keys = if cfg!(target_os = "macos") {
-                        "⌘K"
-                    } else {
-                        "Ctrl K"
-                    };
-                    ui.painter()
-                        .layout_no_wrap(keys.to_owned(), regular(Size::MICRO), colors.faint)
-                });
-                // Decided before typing changes the text: a Clear button that
-                // appeared in the same frame as the first letter would push the
-                // row past the sidebar, and the sidebar keeps that larger width.
-                let clear = !text.is_empty();
-                let right = match &shortcut {
-                    _ if clear => 30.0,
-                    Some(galley) => galley.size().x + 10.0 + ui.spacing().item_spacing.x,
-                    None => 0.0,
-                };
-                let edit = egui::TextEdit::singleline(text)
-                    .id(id)
-                    .hint_text(RichText::new("Search").color(colors.faint))
-                    .frame(egui::Frame::NONE)
-                    .margin(egui::Margin::symmetric(2, 6))
-                    .align(Align2::LEFT_CENTER)
-                    .desired_width(ui.available_width() - right);
-                let response = ui.add(edit);
-                if self.search_focus {
-                    response.request_focus();
-                    self.search_focus = false;
-                }
-                if let Some(galley) = shortcut {
-                    let size = galley.size() + vec2(10.0, 4.0);
-                    let (cap, _) = ui.allocate_exact_size(size, Sense::hover());
-                    ui.painter().rect_stroke(
-                        cap,
-                        CornerRadius::same(4),
-                        Stroke::new(1.0, colors.line),
-                        egui::StrokeKind::Inside,
-                    );
-                    ui.painter()
-                        .galley(cap.center() - galley.size() / 2.0, galley, colors.faint);
-                }
-                if clear
-                    && theme::icon_button(ui, Icon::Close, 20.0, colors.muted, "Clear search")
-                        .clicked()
-                {
-                    if searching {
-                        self.query.clear();
-                        actions.push(Action::Back);
-                    } else {
-                        self.search_draft.clear();
-                    }
-                }
-                if response.changed() {
-                    if searching {
-                        if self.query.trim().is_empty() {
-                            actions.push(Action::Back);
-                        }
-                    } else if !self.search_draft.trim().is_empty() {
-                        self.query = std::mem::take(&mut self.search_draft);
-                        actions.push(Action::Go(Page::Search));
-                    }
-                }
-            });
-        });
+        let focus = std::mem::take(&mut self.search_focus);
+        if library_search_input(ui, text, searching, focus) {
+            if searching && self.query.trim().is_empty() {
+                actions.push(Action::Back);
+            } else if !searching && !self.search_draft.trim().is_empty() {
+                self.query = std::mem::take(&mut self.search_draft);
+                actions.push(Action::Go(Page::Search));
+            }
+        }
     }
 
     /// The Listen and Library groups.
@@ -3218,7 +3272,38 @@ impl App {
             {
                 actions.push(Action::ToggleNowPlaying);
             }
+            x += 34.0;
         }
+        if self.settings.sidebar_hidden {
+            let start = x + 12.0;
+            let width = (band.right() - start).clamp(0.0, 320.0);
+            let left = (band.center().x - width * 0.5).max(start);
+            let center = pos2(left + width * 0.5, y + TOOLBAR_SEARCH_INSET);
+            let field = Rect::from_center_size(center, vec2(width, 34.0));
+            ui.scope_builder(UiBuilder::new().max_rect(field), |ui| {
+                self.search_field(ui, actions);
+            });
+        }
+    }
+
+    pub(super) fn playback_recovery(&self, ui: &mut Ui, actions: &mut Vec<Action>) {
+        let snapshot = self.player.output.snapshot();
+        let Some(error) = playback_interruption(&snapshot) else {
+            return;
+        };
+        let colors = theme::colors(ui.ctx());
+        theme::panel(colors.surface, egui::Margin::symmetric(10, 6)).show(ui, |ui| {
+            ui.horizontal_wrapped(|ui| {
+                ui.label(
+                    RichText::new("Playback interrupted")
+                        .strong()
+                        .color(colors.warn),
+                )
+                .on_hover_text(recovery_details(&snapshot, error));
+                recovery_options(ui, snapshot.track_key, actions);
+            });
+        });
+        ui.add_space(6.0);
     }
 
     // ---- pages ------------------------------------------------------------
@@ -3260,6 +3345,8 @@ impl App {
                 | Page::Playlist(_)
                 | Page::BrowseAlbums(_)
                 | Page::Background(_)
+                | Page::NewMix
+                | Page::Mix(_)
         ) {
             if let Some(origin) = self.history.last() {
                 let label = if origin.now_open {
@@ -3284,6 +3371,8 @@ impl App {
                     .background(ui, &subject, self.settings.background_info, actions)
             }
             Page::Home => self.home_page(ui, actions),
+            Page::NewMix => self.new_mix_page(ui, actions),
+            Page::Mix(name) => self.mix_page(ui, &name, actions),
             Page::Songs => self.songs_page(ui, actions),
             Page::Albums => self.albums_page(ui, None, actions),
             Page::Artists(role) => {
@@ -3307,6 +3396,8 @@ impl App {
         let catalog = self.catalog.as_ref().unwrap();
         match page {
             Page::Home => "Home".into(),
+            Page::NewMix => "New mix".into(),
+            Page::Mix(name) => name.clone(),
             Page::Songs => "Songs".into(),
             Page::Albums => "Albums".into(),
             Page::Artists(_) => "Artists".into(),
@@ -3341,6 +3432,7 @@ impl App {
     }
 
     fn browse_page(&mut self, ui: &mut Ui, actions: &mut Vec<Action>) {
+        let can_mix = self.mixes_available();
         let browse = &mut self.browse;
         let previous = browse.kind;
         let header = header_slot(ui);
@@ -3434,7 +3526,11 @@ impl App {
             GroupSummary::order(groups, &browse.query, browse.sort, descending)
         });
         let found = count(rows.len(), singular, &plural);
-        page_header_in(ui, header, "Browse", &found, |_| ());
+        page_header_in(ui, header, "Browse", &found, |ui| {
+            if can_mix && theme::pill(ui, None, "New mix", false).clicked() {
+                actions.push(Action::Go(Page::NewMix));
+            }
+        });
         ui.add_space(14.0);
         if rows.is_empty() {
             centered_message(ui, false, &format!("No {plural} found"), "");
@@ -4073,8 +4169,74 @@ impl App {
         row_actions(catalog, &order, events, &mut self.selected, None, actions);
     }
 
+    fn new_mix_page(&mut self, ui: &mut Ui, actions: &mut Vec<Action>) {
+        page_header(ui, "New mix", "", |_| {});
+        if self.mixes_available()
+            && let Some(mix) =
+                self.mix_draft
+                    .show(ui, self.catalog.as_ref().unwrap(), &self.listening.mixes)
+        {
+            actions.push(Action::SaveMix(mix));
+        }
+    }
+
+    fn mix_page(&mut self, ui: &mut Ui, name: &str, actions: &mut Vec<Action>) {
+        let Some(mix) = self.listening.mixes.iter().find(|mix| mix.name == name) else {
+            centered_message(ui, false, "This mix is unavailable", "");
+            return;
+        };
+        let now = self.now();
+        let playlist_actions = self.playlist_action_available();
+        let catalog = self.catalog.as_mut().unwrap();
+        let rows = self
+            .mix_rows
+            .get_or_insert_with(|| Arc::new(mix.matching_tracks(catalog)));
+        page_header(ui, name, &count(rows.len(), "song", "songs"), |ui| {
+            if !rows.is_empty() {
+                play_buttons_reversed(ui, rows, actions);
+            }
+        });
+        ui.weak(mix.rules());
+        ui.add_space(8.0);
+        if rows.is_empty() {
+            centered_message(ui, false, "No songs match this mix", "");
+            return;
+        }
+        let mut events = Vec::new();
+        library_list(
+            ui,
+            "local-mix",
+            ListContext {
+                playlist_actions,
+                catalog,
+                art: &mut self.art,
+                prefs: &mut self.settings.columns,
+                local: &self.listening.tracks,
+                now,
+                selected: self.selected,
+                filter: None,
+                reset_scroll: false,
+                via_from: None,
+            },
+            rows,
+            &[],
+            ListStyle {
+                number: Number::Cover,
+                artist: true,
+                album: true,
+                year: false,
+                added: false,
+                removable: false,
+            },
+            None,
+            &mut events,
+        );
+        row_actions(catalog, rows, events, &mut self.selected, None, actions);
+    }
+
     /// The start page: recent albums and ways into the library.
     fn home_page(&mut self, ui: &mut Ui, actions: &mut Vec<Action>) {
+        let can_mix = self.mixes_available();
         let context = TileContext {
             playing_album: self.playing_album(),
             playlist_actions: self.playlist_action_available(),
@@ -4101,7 +4263,11 @@ impl App {
                 count(albums, "album", "albums"),
                 count(catalog.library.tracks.len(), "song", "songs")
             ),
-            |_| {},
+            |ui| {
+                if can_mix && theme::pill(ui, None, "New mix", false).clicked() {
+                    actions.push(Action::Go(Page::NewMix));
+                }
+            },
         );
         let recommendation_note = recommended
             .as_ref()
@@ -4125,6 +4291,20 @@ impl App {
                 // Keeps heading buttons clear of the floating scroll bar.
                 ui.set_max_width(ui.available_width() - 12.0);
                 ui.add_space(6.0);
+                if !self.listening.mixes.is_empty() {
+                    ui.label(RichText::new("Your mixes").font(strong(Size::HEADING)));
+                    ui.horizontal_wrapped(|ui| {
+                        for mix in &self.listening.mixes {
+                            if theme::pill(ui, Some(Icon::Playlist), &mix.name, false)
+                                .on_hover_text(mix.rules())
+                                .clicked()
+                            {
+                                actions.push(Action::Go(Page::Mix(mix.name.clone())));
+                            }
+                        }
+                    });
+                    ui.add_space(SHELF_GAP);
+                }
                 let mut show = |ui: &mut Ui, shelf| {
                     album_shelf(ui, shelf, catalog, &mut self.art, size, context, &mut tiles)
                 };
@@ -6137,6 +6317,42 @@ impl App {
     }
 }
 
+pub(super) fn playback_interruption(
+    snapshot: &tagcast_player::audio::Snapshot,
+) -> Option<&Failure> {
+    match &snapshot.phase {
+        Phase::Failed(Failure::Auth | Failure::Security | Failure::Cancelled) => None,
+        Phase::Failed(failure)
+            if !snapshot.device_error
+                && (failure.temporary()
+                    || *failure == Failure::SeekUnavailable
+                    || snapshot.recovery_cause.is_some()) =>
+        {
+            Some(failure)
+        }
+        _ => None,
+    }
+}
+
+pub(super) fn recovery_details(
+    snapshot: &tagcast_player::audio::Snapshot,
+    error: &Failure,
+) -> String {
+    match &snapshot.recovery_cause {
+        Some(cause) => format!("Automatic recovery after {cause}. Playback then stopped.\n{error}"),
+        None => error.to_string(),
+    }
+}
+
+pub(super) fn recovery_options(ui: &mut Ui, key: u64, actions: &mut Vec<Action>) {
+    for (label, from_start) in [("Try again", false), ("From the beginning", true)] {
+        if ui.button(label).clicked() {
+            actions.push(Action::RetryPlayback { key, from_start });
+            ui.close_kind(egui::UiKind::Menu);
+        }
+    }
+}
+
 /// The short name of a file type, like "FLAC" for "audio/flac".
 pub(super) fn format_name(mime: &str) -> String {
     let kind = mime
@@ -6351,6 +6567,38 @@ fn eyebrow(ui: &mut Ui, text: &str) {
             .font(strong(Size::MICRO))
             .color(colors.faint),
     );
+}
+
+fn scroll_navigation(ui: &mut Ui, room: f32, draw: impl FnOnce(&mut Ui)) {
+    let navigation = egui::ScrollArea::vertical()
+        .id_salt("library-navigation")
+        .auto_shrink([false, false])
+        .max_height(room)
+        .min_scrolled_height(room)
+        .show(ui, |ui| {
+            draw(ui);
+            let items = ui.min_rect();
+            if items.height() > room {
+                ui.add_space(16.0);
+            }
+            items.bottom()
+        });
+    let visible = navigation.inner_rect;
+    let more = navigation.inner - visible.bottom();
+    if more > 1.0 && visible.height() > 20.0 {
+        // The scroll area already fades its edges. The arrow tells the user
+        // which way to scroll while there are still options out of view.
+        let ink = theme::colors(ui.ctx())
+            .muted
+            .gamma_multiply((more / 16.0).min(1.0));
+        let center = pos2(visible.center().x, visible.bottom() - 8.0);
+        paint_icon(
+            &ui.painter().with_clip_rect(visible),
+            Rect::from_center_size(center, Vec2::splat(12.0)),
+            Icon::ChevronDown,
+            ink,
+        );
+    }
 }
 
 /// The space between sidebar groups.
@@ -6946,23 +7194,191 @@ mod header_tests {
     }
 
     #[test]
-    fn songs_drop_year_on_narrow_lists_without_changing_column_preferences() {
-        let songs = ListStyle {
-            number: Number::Cover,
-            artist: true,
-            album: true,
-            year: true,
-            added: true,
-            removable: false,
+    fn library_search_uses_both_shortcuts_with_or_without_the_sidebar() {
+        let ctx = egui::Context::default();
+        theme::install(&ctx);
+        let key = |key, modifiers| egui::Event::Key {
+            key,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers,
         };
+        let id = Id::unique("library-search");
+        let scopes = [
+            ("sidebar", pos2(12.0, 86.0), 212.0),
+            (
+                "toolbar",
+                pos2(230.0, TOOLBAR_LINE - 17.0 + TOOLBAR_SEARCH_INSET),
+                320.0,
+            ),
+        ];
+        let modifiers = [
+            egui::Modifiers {
+                mac_cmd: true,
+                command: true,
+                ..Default::default()
+            },
+            egui::Modifiers {
+                ctrl: true,
+                command: true,
+                ..Default::default()
+            },
+        ];
+        for (binding, modifiers) in [egui::Key::F, egui::Key::K]
+            .into_iter()
+            .flat_map(|key| modifiers.map(|mods| (key, mods)))
+        {
+            for initial in [0, 1] {
+                let mut query = String::new();
+                let mut draw = |placement: usize, events: Vec<egui::Event>| {
+                    let input = egui::RawInput {
+                        events,
+                        ..Default::default()
+                    };
+                    ctx.run_ui(input, |ui| {
+                        let focus = ui.input_mut(super::super::search_shortcut);
+                        let (scope, origin, width) = scopes[placement];
+                        ui.scope_builder(
+                            UiBuilder::new()
+                                .id_salt(scope)
+                                .max_rect(Rect::from_min_size(origin, vec2(width, 34.0))),
+                            |ui| {
+                                let searching = !query.is_empty();
+                                library_search_input(ui, &mut query, searching, focus)
+                            },
+                        );
+                    })
+                    .drop_without_applying_deltas();
+                    (ctx.memory(|memory| memory.has_focus(id)), query.clone())
+                };
+                draw(initial, vec![]);
+                assert_eq!(
+                    draw(
+                        initial,
+                        vec![key(binding, modifiers), egui::Event::Text("Amber".into())]
+                    ),
+                    (true, "Amber".into())
+                );
+                assert_eq!(
+                    draw(1 - initial, vec![egui::Event::Text(" Lines".into())]),
+                    (true, "Amber Lines".into())
+                );
+                assert_eq!(
+                    draw(
+                        1 - initial,
+                        vec![key(egui::Key::Escape, egui::Modifiers::NONE)]
+                    ),
+                    (false, "Amber Lines".into())
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn library_navigation_keeps_the_focused_row_in_view() {
+        let ctx = egui::Context::default();
+        theme::install(&ctx);
+        let frame = |key: Option<bool>, time| {
+            let events = key
+                .into_iter()
+                .map(|pressed| egui::Event::Key {
+                    key: egui::Key::Tab,
+                    physical_key: None,
+                    pressed,
+                    repeat: false,
+                    modifiers: egui::Modifiers::NONE,
+                })
+                .collect();
+            let input = egui::RawInput {
+                events,
+                time: Some(time),
+                ..Default::default()
+            };
+            let mut last = (false, false);
+            let mut output = ctx.run_ui(input, |ui| {
+                scroll_navigation(ui, 86.0, |ui| {
+                    for label in ["Home", "Browse", "Playlists", "Songs", "Albums"] {
+                        let item = nav_item(ui, None, label, None, false);
+                        if label == "Albums" {
+                            last = (item.has_focus(), ui.clip_rect().contains_rect(item.rect));
+                        }
+                    }
+                });
+            });
+            output.textures_delta.clear();
+            (
+                last,
+                output
+                    .shapes
+                    .iter()
+                    .any(|entry| matches!(&entry.shape, egui::Shape::Path(path) if path.points.len() == 3)),
+            )
+        };
+        let (_, more) = frame(None::<bool>, 0.0);
+        assert!(more, "the opening view shows the scroll cue");
+        for index in 0..5 {
+            frame(Some(true), f64::from(index) + 1.0);
+            frame(Some(false), f64::from(index) + 1.5);
+        }
+        let (last, more) = frame(None, 6.0);
+        assert_eq!(last, (true, true));
+        assert!(!more, "the cue is gone once the last row is in view");
+    }
+
+    #[test]
+    fn a_failed_resume_offers_recovery_and_explains_the_automatic_attempt() {
+        let mut snapshot = tagcast_player::audio::Output::new(48_000).snapshot();
+        snapshot.phase = Phase::Playing;
+        snapshot.note = Some(Failure::SeekUnavailable.to_string());
+        assert!(playback_interruption(&snapshot).is_none());
+        snapshot.phase = Phase::Failed(Failure::SeekUnavailable);
+        snapshot.recovery_cause = Some(Failure::Network);
+        let error = playback_interruption(&snapshot).unwrap();
+        assert_eq!(*error, Failure::SeekUnavailable);
+        assert!(recovery_details(&snapshot, error).contains("Automatic recovery"));
+        snapshot.phase = Phase::Failed(Failure::Auth);
+        assert!(playback_interruption(&snapshot).is_none());
+    }
+
+    const SONG_COLUMNS: ListStyle = ListStyle {
+        number: Number::Cover,
+        artist: true,
+        album: true,
+        year: true,
+        added: true,
+        removable: false,
+    };
+
+    #[test]
+    fn songs_drop_year_and_date_added_as_space_runs_out() {
+        let songs = SONG_COLUMNS;
         let mut prefs = ColumnPrefs::default();
         let narrow = Columns::new(0.0, NARROW_LIST - 1.0, songs, &prefs);
         let wide = Columns::new(0.0, NARROW_LIST, songs, &prefs);
         assert!(narrow.year.is_none());
         assert!(narrow.added.is_some());
         assert!(wide.year.is_some());
+        assert!(
+            Columns::new(0.0, NARROW_DATE, songs, &prefs)
+                .added
+                .is_some()
+        );
+
+        let width = NARROW_DATE - 1.0;
+        let automatic = Columns::new(0.0, width, songs, &prefs);
+        assert!(automatic.added.is_none());
+        prefs.pin_added = true;
+        let pinned = Columns::new(0.0, width, songs, &prefs);
+        assert!(pinned.added.is_some());
+        assert!(automatic.title.span() > pinned.title.span());
+        assert!(automatic.artist.unwrap().span() > pinned.artist.unwrap().span());
+        assert!(Columns::new(0.0, width, songs, &prefs).year.is_none());
+        let preferences: ColumnPrefs = serde_json::from_str(r#"{"added":false}"#).unwrap();
+        assert!(!preferences.added && !preferences.pin_added);
 
         prefs.added = false;
+        assert!(Columns::new(0.0, width, songs, &prefs).added.is_none());
         assert!(
             Columns::new(0.0, NARROW_LIST - 1.0, songs, &prefs)
                 .year
@@ -6980,6 +7396,67 @@ mod header_tests {
                 .year
                 .is_some()
         );
+    }
+
+    #[test]
+    fn keyboard_opens_the_column_menu_and_returns_focus_on_escape() {
+        let ctx = egui::Context::default();
+        theme::install(&ctx);
+        ctx.enable_accesskit();
+        let mut prefs = ColumnPrefs::default();
+        let mut frame = |key: Option<egui::Key>| {
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(520.0, 320.0))),
+                events: key
+                    .into_iter()
+                    .map(|key| egui::Event::Key {
+                        key,
+                        physical_key: None,
+                        pressed: true,
+                        repeat: false,
+                        modifiers: egui::Modifiers::NONE,
+                    })
+                    .collect(),
+                ..Default::default()
+            };
+            let mut output = ctx.run_ui(input, |ui| {
+                header_row(ui, SONG_COLUMNS, Some((SongSort::Added, true)), &mut prefs);
+            });
+            output.textures_delta.clear();
+            output.platform_output.accesskit_update.unwrap()
+        };
+        let name = "Choose song columns";
+        let focused = |update: egui::accesskit::TreeUpdate| {
+            update
+                .nodes
+                .iter()
+                .any(|(id, node)| *id == update.focus && node.label() == Some(name))
+        };
+        let initial = frame(None);
+        assert!(
+            initial
+                .nodes
+                .iter()
+                .any(|(_, node)| node.value() == Some("Sorted by Date Added ↓"))
+        );
+        let found = (0..8).any(|_| {
+            frame(Some(egui::Key::Tab));
+            focused(frame(None))
+        });
+        assert!(found, "Tab reaches {name}");
+        frame(Some(egui::Key::Enter));
+        let menu = frame(None);
+        for option in ["Keep Date Added on narrow lists", "Sort by Date Added"] {
+            assert!(
+                menu.nodes
+                    .iter()
+                    .any(|(_, node)| node.label() == Some(option)),
+                "missing {option}"
+            );
+        }
+        frame(Some(egui::Key::Escape));
+        assert!(focused(frame(None)));
+        assert!(!egui::Popup::is_any_open(&ctx));
     }
 
     #[test]

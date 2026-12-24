@@ -85,6 +85,7 @@ pub struct Snapshot {
     pub note: Option<String>,
     pub first_audio: Option<Instant>,
     pub recoveries: usize,
+    pub recovery_cause: Option<Failure>,
     pub listened: f64,
     pub source_rate: Option<u32>,
     /// Bits per sample in the source file, when its format says so (FLAC, WAV).
@@ -132,6 +133,7 @@ struct OutputState {
     note: Option<String>,
     first_audio: Option<Instant>,
     recoveries: usize,
+    recovery_cause: Option<Failure>,
     volume: f32,
     sound: sound::Processor,
     meter: PlaybackMeter,
@@ -172,6 +174,7 @@ impl Output {
             note: None,
             first_audio: None,
             recoveries: 0,
+            recovery_cause: None,
             volume: 0.8,
             sound: sound::Processor::new(rate),
             meter: PlaybackMeter::default(),
@@ -225,6 +228,7 @@ impl Output {
             note: state.note.clone(),
             first_audio: state.first_audio,
             recoveries: state.recoveries,
+            recovery_cause: state.recovery_cause.clone(),
             listened: state.played_frames as f64 / f64::from(self.rate),
             source_rate: state.source_rate,
             source_bits: state.source_bits,
@@ -297,6 +301,7 @@ impl Output {
         state.note = None;
         state.first_audio = None;
         state.recoveries = 0;
+        state.recovery_cause = None;
         state.eof = false;
         state.priming = true;
     }
@@ -418,6 +423,7 @@ impl Output {
                 state.played_frames = (count - old_count) as u64;
                 state.note = None;
                 state.recoveries = 0;
+                state.recovery_cause = None;
                 state.gapless_transition = true;
             } else {
                 state.position += count as f64 / f64::from(self.rate);
@@ -774,6 +780,7 @@ fn run(job: &Job, out: &Output) {
             if retry {
                 state.phase = Phase::Recovering;
                 state.recoveries += 1;
+                state.recovery_cause = Some(failure.clone());
                 state.note = Some(match replacement {
                     Some(Route::Direct(q)) => format!("Using direct {} stream", q.value()),
                     _ => "Restoring the current track after a network interruption".into(),
@@ -783,6 +790,13 @@ fn run(job: &Job, out: &Output) {
             }
         });
         if !retry {
+            let stopped = out.snapshot();
+            if stopped.track_key == active.key && stopped.phase == Phase::Failed(failure.clone()) {
+                eprintln!(
+                    "Playback stopped at {:.1}s ({route:?}, {} automatic recoveries, last cause {:?}): {failure}",
+                    stopped.position, stopped.recoveries, stopped.recovery_cause,
+                );
+            }
             return;
         }
         if let Some(next) = replacement {
@@ -868,7 +882,12 @@ fn play_attempt(
                 }
                 Err(error) => {
                     seek_stop.cancel();
-                    out.for_epoch(job.epoch, |state| state.note = Some(error.to_string()));
+                    if error != Failure::Cancelled && !stop.is_cancelled() {
+                        eprintln!(
+                            "Requested seek to {next_position:.1}s ({route:?}) failed: {error}"
+                        );
+                        out.for_epoch(job.epoch, |state| state.note = Some(error.to_string()));
+                    }
                 }
             }
         }

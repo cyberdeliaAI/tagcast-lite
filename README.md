@@ -14,7 +14,7 @@
 </p>
 
 Tagcast Lite brings your [iBroadcast](https://www.ibroadcast.com/) music library,
-queue and playback controls together in one native player with read-only access by default. Downloads
+queue and playback controls together in one native player. Downloads
 include the player and audio decoders. First-time sign-in opens in your browser.
 
 ## Download and install
@@ -101,8 +101,8 @@ Screenshots from Tagcast Lite v0.7.0.
 
 Click **Sign in with iBroadcast**, then **Open iBroadcast** to approve Tagcast Lite
 in your browser. Compare the code shown in Lite with the one in your browser, or enter
-it if iBroadcast asks. The player only asks for
-library and account read access. After that it opens straight into your
+it if iBroadcast asks. The player requests library and account read access and
+library write access for adding songs to playlists. After that it opens straight into your
 library from a verified, account-bound local copy and checks iBroadcast for changes in the background. Older sign-ins are bound to their account after their first successful status response.
 
 When upgrading from 0.3.6 or earlier, sign in once to authorize Tagcast Lite's
@@ -114,10 +114,14 @@ locally saved favourites, queue and listening history.
   own library. **Refresh** finds a different selection. Open genres or release years from your
   recent listening, or choose **Show all** for the listening history or newest uploads.
   Right-click an album for the queue commands.
+- **Local mixes:** choose **New mix** on Home or Browse to combine a genre, release years
+  and a minimum iBroadcast album rating. Saved mixes appear on Home for the signed-in
+  account. Opening one finds songs in the current library and leaves the queue in place.
 - **Sidebar:** Listen (Home, Now playing, Favourites, Recently played, Browse, Playlists)
   sits above Library (Songs, Albums, Compilations, Artists). **Compilations** shows albums
   with **Various Artists** as their album artist. Drag the sidebar's edge to resize it,
-  or hide it with the sidebar button at its top (⌥⌘S). Browse by genre, tag or year.
+  or hide it with the sidebar button at its top (⌥⌘S). A chevron at the bottom
+  shows when more items are below. Browse by genre, tag or year.
   Search finds artists, albums, songs and playlists as you type; ⌘K jumps to it.
 - **Search:** the All tab shows the top result, the best four songs, the
   artists with their roles, a row of albums and matching playlists; Show all
@@ -168,10 +172,11 @@ locally saved favourites, queue and listening history.
   button, a star for Favourites and ⋯ for Play next, Add to queue, Go to album
   and Go to artist; right-click gives the same menu. Edition notes such as
   "(2010 Remaster)" are dimmed. Click a column header in Songs to sort, drag the
-  edge between two columns to resize them, and right-click the header to show
-  or hide Artist, Album, Year and Date Added. Songs hides Year when the table is narrow
-  and restores the column as space allows. **Date Added** uses iBroadcast’s song upload
-  date, starts with the newest uploads and keeps unknown dates at the bottom.
+  edge between two columns to resize them, and choose **⋯** or right-click the header
+  to show or hide Artist, Album, Year and Date Added. Songs hides Year and then Date
+  Added as the table narrows, and restores them as space allows. Pin Date Added in the
+  column menu to keep it visible on narrow lists. Date Added sorts by iBroadcast’s song
+  upload date, starts with the newest uploads and keeps unknown dates at the bottom.
 - **Play and Shuffle** on an album, artist or playlist page replace the queue.
   The ⋯ button next to them adds everything to the queue instead.
 - **Now-playing bar:** shuffle, previous, play/pause, next and repeat (off,
@@ -191,6 +196,7 @@ locally saved favourites, queue and listening history.
 - **Toolbar:** Back sits at the top of the page, level with the window buttons
   on macOS. On a detail page, the link above the title takes you back to the playlist,
   artist, search results or other view you opened it from. While a song plays, the button beside it opens Now playing.
+  The search field moves to the toolbar when the sidebar is hidden.
 - **Now playing:** choose **Now playing** in the sidebar, click the cover in the player bar or press ⌘L for a
   view of the current song, its cover and album details. Lyrics sit beside the
   song on a wide window and beneath it on a narrow one. The full play queue
@@ -200,12 +206,13 @@ locally saved favourites, queue and listening history.
   in **Now playing**, on a song in **Songs**, or on an album's track list. On an album page or
   album tile, including inside **Browse → Genres**, use **More → Add to playlist…** to add
   the whole album to one existing iBroadcast playlist. Lite appends missing songs in disc
-  and track order. The first use in a session asks you to approve library write access with
-  your existing account. Lite uses that access only for adding songs. Turn it off under
-  **Settings → Account** or quit Lite to discard the editing session.
+  and track order. The iBroadcast sign-in asks for library write access to add songs to playlists.
+  Lite remembers the permission with your sign-in. If you already signed in with read access,
+  approve playlist editing once when prompted. Turn playlist editing off in **Settings → Account**.
 - **Quality:** 128 kbps is the default. With Premium, the format pill and
   **Settings → Playback** offer 96, 192, 256 and 320 kbps and Original. A change restarts the current
-  track at the same position.
+  track at the same position. If the stream stops and cannot resume, choose **Try again**
+  to reopen the current position or **From the beginning** to start the same song over.
 
 Volume, quality, shuffle, repeat, album and artist sort, and the window size are remembered.
 

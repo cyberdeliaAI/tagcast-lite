@@ -144,7 +144,7 @@ impl super::App {
             artwork::ArtSize,
             catalog::artist_label,
             theme::{self, Icon, Size, clipped, regular, strong},
-            views::play_button,
+            views::{play_button, playback_interruption, recovery_details, recovery_options},
         };
         use tagcast_player::audio::Phase;
         let colors = theme::colors(ui.ctx());
@@ -236,14 +236,23 @@ impl super::App {
             egui::Sense::hover(),
         )
         .on_hover_text(title);
-        clipped(
-            ui.painter(),
-            pos2(x, cover.top() + 21.0),
-            &credits,
-            regular(Size::SMALL),
-            colors.muted,
-            column.width(),
-        );
+        if let Some(error) = playback_interruption(&snapshot) {
+            let rect = egui::Rect::from_min_size(pos2(x, cover.top() + 19.0), vec2(160.0, 20.0));
+            let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rect));
+            let button = child
+                .button(egui::RichText::new("Playback interrupted").color(colors.warn))
+                .on_hover_text(recovery_details(&snapshot, error));
+            egui::Popup::menu(&button).show(|ui| recovery_options(ui, snapshot.track_key, actions));
+        } else {
+            clipped(
+                ui.painter(),
+                pos2(x, cover.top() + 21.0),
+                &credits,
+                regular(Size::SMALL),
+                colors.muted,
+                column.width(),
+            );
+        }
 
         // Transport, centred in the column, with the position bar beneath it.
         let has_track = entry.is_some();

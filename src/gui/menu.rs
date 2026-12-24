@@ -743,6 +743,22 @@ mod tests {
     }
 
     #[test]
+    fn the_menu_search_shortcut_reaches_global_search() {
+        let (modifiers, key) = Command::Search.key().unwrap();
+        let ctx = egui::Context::default();
+        let input = egui::RawInput {
+            events: key_presses(modifiers, key).to_vec(),
+            ..Default::default()
+        };
+        let mut found = false;
+        let mut output = ctx.run_pass(input, |ctx| {
+            found = ctx.input_mut(super::super::search_shortcut);
+        });
+        output.textures_delta.clear();
+        assert!(found);
+    }
+
+    #[test]
     fn dock_items_act_directly_and_never_as_a_key_press() {
         let by_key = || true;
         assert_eq!(chosen("next", by_key), Some((Command::Next, true)));
