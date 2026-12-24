@@ -369,11 +369,14 @@ impl Output {
     /// a few values or frames, so a moment of patience gets it. Giving up at
     /// once would turn the whole block into silence, which is heard as a click.
     fn callback_state(&self) -> Option<MutexGuard<'_, OutputState>> {
-        let give_up = Instant::now() + Duration::from_micros(500);
+        let start = Instant::now();
         loop {
+            // Read before trying, so that the last attempt comes after the full
+            // wait, also when the system paused this thread in between.
+            let waited = start.elapsed();
             match self.state.try_lock() {
                 Ok(state) => return Some(state),
-                Err(TryLockError::WouldBlock) if Instant::now() < give_up => {
+                Err(TryLockError::WouldBlock) if waited < CALLBACK_WAIT => {
                     std::hint::spin_loop();
                 }
                 Err(_) => return None,
@@ -761,6 +764,8 @@ impl Drop for Player {
     }
 }
 
+/// How long the audio callback waits for the player state.
+const CALLBACK_WAIT: Duration = Duration::from_micros(500);
 /// The wait before each automatic attempt to restore a track. Together they
 /// outlast a Wi-Fi switch or a router that restarts its connection.
 const RETRY_WAITS: [Duration; 5] = [
@@ -1521,36 +1526,47 @@ mod tests {
 
     #[test]
     fn a_callback_that_meets_a_busy_player_still_gets_its_audio() {
-        use std::sync::{
-            Barrier,
-            atomic::{AtomicBool, Ordering},
-        };
+        use std::sync::atomic::{AtomicBool, Ordering};
         let out = Output::new(48_000);
         out.reset(1, 1, 0.0, false, Phase::Buffering, None);
         out.push(1, &vec![[0.5; 2]; 20_000]);
-        let mut silent = 0;
-        for _ in 0..50 {
-            let (held, release) = (Barrier::new(2), AtomicBool::new(false));
+        // The system may keep the other thread off its core for longer than the
+        // callback waits. Only blocks where the lock came free in time count.
+        let (mut in_time, mut silent) = (0, 0);
+        for _ in 0..1_000 {
+            let (held, asked) = (AtomicBool::new(false), AtomicBool::new(false));
             thread::scope(|scope| {
-                scope.spawn(|| {
-                    let _state = out.state.lock().unwrap();
-                    held.wait();
-                    while !release.load(Ordering::Acquire) {
-                        std::hint::spin_loop();
+                let busy = scope.spawn(|| {
+                    let state = out.state.lock().unwrap();
+                    held.store(true, Ordering::Release);
+                    while !asked.load(Ordering::Acquire) {
+                        thread::yield_now();
                     }
                     // Still busy when the callback asks for the first time.
                     let until = Instant::now() + Duration::from_micros(100);
                     while Instant::now() < until {
                         std::hint::spin_loop();
                     }
+                    drop(state);
+                    Instant::now()
                 });
-                held.wait();
-                release.store(true, Ordering::Release);
-                silent += usize::from(out.render_fixture(&mut [[0.0; 2]; 64]) == 0);
+                while !held.load(Ordering::Acquire) {
+                    thread::yield_now();
+                }
+                let start = Instant::now();
+                asked.store(true, Ordering::Release);
+                let played = out.render_fixture(&mut [[0.0; 2]; 16]);
+                if busy.join().unwrap() < start + CALLBACK_WAIT {
+                    in_time += 1;
+                    silent += usize::from(played == 0);
+                }
             });
+            if in_time == 50 {
+                break;
+            }
         }
-        // A loaded machine may take the other thread off its core.
-        assert!(silent < 10, "{silent} of 50 blocks were silent");
+        assert!(in_time > 0, "the lock never came free in time");
+        assert_eq!(silent, 0, "silent blocks out of {in_time}");
     }
 
     #[test]

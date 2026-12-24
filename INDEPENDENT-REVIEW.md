@@ -42,7 +42,7 @@ Severity is the effect on a listener. "Proven" means that a new test or check fa
 | The position and volume bars took keyboard focus but ignored the keyboard. | Arrow keys and screen reader commands work. | Arrow keys proven |
 | The format pill, which is also the quality menu, was too wide to show for HLS and for Original MP3. | A little more room, and a shorter label when needed. | FLAC seen in the app at two sizes; the others calculated |
 
-**Note on the silent blocks.** My simulation used ordinary threads, and macOS tends to wake those together. The real rate is probably lower. I did not record a real device.
+**Note on the silent blocks.** My simulation used ordinary threads, and macOS tends to wake those together. The real rate is probably lower. I did not record a real device. On a very busy computer the other thread may not run within 0.5 ms, so a silent block is still possible there.
 
 ### Low
 
