@@ -25,6 +25,11 @@ Playback that recovers from longer interruptions, and song lists that work the w
 - Opening the mini player closes Settings, so its keyboard shortcuts work.
 - Choosing the same sleep timer again restarts it, the speaker button restores sound after dragging the volume to zero, and LRCLIB problems are no longer reported as iBroadcast problems.
 
+### Security
+
+- Fixed three security issues in a library Tagcast Lite uses to read data and updated several other libraries.
+- Added weekly checks for newly reported security issues and pinned the tools used to build releases.
+
 ## 0.8.2
 
 Keep playlist editing enabled between sessions and make the playlist picker easier to scroll.
