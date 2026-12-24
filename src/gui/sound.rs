@@ -40,7 +40,9 @@ impl Panel {
                         &preset.name,
                     );
                 }
-            });
+            })
+            .response
+            .accessible_name("Equalizer preset");
         if let Some(preset) = settings.selected_preset() {
             let (count, preamp) = preset.details();
             ui.weak(format!("{count} filters · {preamp:+.1} dB preamp"));

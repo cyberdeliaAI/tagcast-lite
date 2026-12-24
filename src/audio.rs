@@ -1,6 +1,6 @@
 use std::{
     collections::VecDeque,
-    sync::{Arc, Mutex, mpsc},
+    sync::{Arc, Mutex, MutexGuard, TryLockError, mpsc},
     thread,
     time::{Duration, Instant},
 };
@@ -365,8 +365,24 @@ impl Output {
         Some(n)
     }
 
+    /// The lock for the audio callback. Everything else holds it only to copy
+    /// a few values or frames, so a moment of patience gets it. Giving up at
+    /// once would turn the whole block into silence, which is heard as a click.
+    fn callback_state(&self) -> Option<MutexGuard<'_, OutputState>> {
+        let give_up = Instant::now() + Duration::from_micros(500);
+        loop {
+            match self.state.try_lock() {
+                Ok(state) => return Some(state),
+                Err(TryLockError::WouldBlock) if Instant::now() < give_up => {
+                    std::hint::spin_loop();
+                }
+                Err(_) => return None,
+            }
+        }
+    }
+
     fn render(&self, frames: usize, delay: Duration, mut write: impl FnMut(usize, Frame)) -> usize {
-        let Ok(mut state) = self.state.try_lock() else {
+        let Some(mut state) = self.callback_state() else {
             return 0;
         };
         if state.device_error || state.paused {
@@ -745,6 +761,23 @@ impl Drop for Player {
     }
 }
 
+/// The wait before each automatic attempt to restore a track. Together they
+/// outlast a Wi-Fi switch or a router that restarts its connection.
+const RETRY_WAITS: [Duration; 5] = [
+    Duration::ZERO,
+    Duration::from_secs(1),
+    Duration::from_secs(2),
+    Duration::from_secs(4),
+    Duration::from_secs(8),
+];
+/// How long a stream without byte ranges may take to come back to the current
+/// position, which it can only reach by playing from the start again. A stream
+/// that stops sending fails earlier, on the read timeout.
+const DISCARD_LIMIT: Duration = Duration::from_secs(60);
+/// Seconds of audio after which a restored track counts as healthy again, so a
+/// later interruption gets every attempt.
+const RESTORED_AFTER: f64 = 10.0;
+
 fn run(job: &Job, out: &Output) {
     let mut active = Active {
         key: job.key,
@@ -752,15 +785,13 @@ fn run(job: &Job, out: &Output) {
     };
     let mut route = Route::first(active.request.quality);
     let mut position = job.position;
-    let mut network_used = false;
+    let mut retries = 0;
+    let mut heard = 0.0;
     loop {
         out.for_epoch(job.epoch, |state| state.route = Some(route));
         let attempt = job.stop.child_token();
         let before = active.key;
         let result = play_attempt(job, out, &mut active, route, position, &attempt);
-        if active.key != before {
-            network_used = false;
-        }
         attempt.cancel();
         let Err(failure) = result else {
             return;
@@ -769,8 +800,17 @@ fn run(job: &Job, out: &Output) {
             return;
         }
 
+        let listened = out.snapshot().listened;
+        if active.key != before || listened - heard >= RESTORED_AFTER {
+            retries = 0;
+        }
+        heard = listened;
         let replacement = route.fallback(&failure);
-        let retry = replacement.is_some() || (failure.temporary() && !network_used);
+        let wait = RETRY_WAITS
+            .get(retries)
+            .copied()
+            .filter(|_| failure.temporary());
+        let retry = replacement.is_some() || wait.is_some();
         out.for_epoch(job.epoch, |state| {
             state.frames.clear();
             state.boundary = None;
@@ -799,12 +839,20 @@ fn run(job: &Job, out: &Output) {
             }
             return;
         }
-        if let Some(next) = replacement {
-            route = next;
-        }
         // HLS fallback is part of the same transient recovery budget.
         if failure.temporary() {
-            network_used = true;
+            retries += 1;
+        }
+        if let Some(next) = replacement {
+            route = next;
+        } else if let Some(wait) = wait {
+            let until = Instant::now() + wait;
+            while Instant::now() < until {
+                if job.stop.is_cancelled() {
+                    return;
+                }
+                thread::sleep(TICK);
+            }
         }
     }
 }
@@ -1103,7 +1151,7 @@ impl Decoded {
             target,
             duration,
             decoder_pos: 0.0,
-            discard_deadline: Instant::now() + Duration::from_secs(12),
+            discard_deadline: Instant::now() + DISCARD_LIMIT,
             fault: input.fault,
             buffer: input.buffer,
             hint: input.hint,
@@ -1356,6 +1404,153 @@ mod tests {
             duration: Some(16.0),
             ready: Mutex::new(None),
         }
+    }
+
+    /// 8 kHz mono PCM, so a second of audio is 16,000 bytes.
+    fn wav(seconds: usize) -> Vec<u8> {
+        let size = seconds as u32 * 16_000;
+        let mut file = Vec::with_capacity(size as usize + 44);
+        file.extend(b"RIFF");
+        file.extend((36 + size).to_le_bytes());
+        file.extend(b"WAVEfmt ");
+        file.extend(16_u32.to_le_bytes());
+        for field in [1_u16, 1] {
+            file.extend(field.to_le_bytes());
+        }
+        for field in [8_000_u32, 16_000] {
+            file.extend(field.to_le_bytes());
+        }
+        for field in [2_u16, 16] {
+            file.extend(field.to_le_bytes());
+        }
+        file.extend(b"data");
+        file.extend(size.to_le_bytes());
+        file.resize(size as usize + 44, 1);
+        file
+    }
+
+    /// Plays `seconds` of audio from a server that answers request number n
+    /// with `reply(n)`: a 503, or the audio cut off after that many bytes.
+    /// Returns the last snapshot and the number of requests.
+    fn play_through(
+        seconds: usize,
+        reply: impl Fn(usize) -> Option<usize> + Send + 'static,
+    ) -> (Snapshot, usize) {
+        use std::{
+            io::{BufRead, BufReader, Write},
+            net::TcpListener,
+            sync::atomic::{AtomicUsize, Ordering},
+        };
+        let server = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/tone.wav", server.local_addr().unwrap());
+        let requests = Arc::new(AtomicUsize::new(0));
+        let seen = requests.clone();
+        thread::spawn(move || {
+            let body = wav(seconds);
+            for socket in server.incoming() {
+                let mut socket = socket.unwrap();
+                let mut request = String::new();
+                let mut reader = BufReader::new(socket.try_clone().unwrap());
+                while !request.ends_with("\r\n\r\n") {
+                    if reader.read_line(&mut request).unwrap() == 0 {
+                        break;
+                    }
+                }
+                let request = request.to_ascii_lowercase();
+                let start: usize = request
+                    .split_once("bytes=")
+                    .and_then(|(_, range)| range.split_once('-'))
+                    .map_or(0, |(start, _)| start.parse().unwrap());
+                let _ = match reply(seen.fetch_add(1, Ordering::Relaxed)) {
+                    None => socket.write_all(
+                        b"HTTP/1.1 503 Busy\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                    ),
+                    Some(limit) => write!(
+                        socket,
+                        "HTTP/1.1 206 Partial Content\r\nContent-Range: bytes {start}-{}/{}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        body.len() - 1,
+                        body.len(),
+                        body.len() - start,
+                    )
+                    .and_then(|()| {
+                        socket.write_all(&body[start..body.len().min(start.saturating_add(limit))])
+                    }),
+                };
+            }
+        });
+        let out = Output::new(8_000);
+        let mut player = Player::new(out.clone()).unwrap();
+        let request = MediaRequest::fixture(
+            Http::new().unwrap(),
+            Url::parse(&url).unwrap(),
+            None,
+            None,
+            "wav",
+            Quality::Original,
+        )
+        .unwrap();
+        player.play(request, 0.0, Some(seconds as f64), false);
+        let deadline = Instant::now() + Duration::from_secs(20);
+        let mut block = [[0.0; 2]; 400];
+        loop {
+            out.render_fixture(&mut block);
+            let state = out.snapshot();
+            if matches!(state.phase, Phase::Ended | Phase::Failed(_)) {
+                return (state, requests.load(Ordering::Relaxed));
+            }
+            assert!(Instant::now() < deadline, "Timed out at {state:?}");
+            thread::sleep(Duration::from_micros(200));
+        }
+    }
+
+    #[test]
+    fn a_track_survives_several_separate_interruptions() {
+        // Every connection closes after 15 seconds of audio.
+        let (state, _) = play_through(50, |_| Some(15 * 16_000));
+        assert_eq!(state.phase, Phase::Ended, "{state:?}");
+        assert!((state.position - 50.0).abs() < 0.01, "{state:?}");
+    }
+
+    #[test]
+    fn a_short_outage_is_retried_before_playback_stops() {
+        let (state, requests) =
+            play_through(20, |n| (!(1..=3).contains(&n)).then_some(15 * 16_000));
+        assert_eq!(state.phase, Phase::Ended, "{state:?}");
+        assert!(requests >= 5);
+    }
+
+    #[test]
+    fn a_callback_that_meets_a_busy_player_still_gets_its_audio() {
+        use std::sync::{
+            Barrier,
+            atomic::{AtomicBool, Ordering},
+        };
+        let out = Output::new(48_000);
+        out.reset(1, 1, 0.0, false, Phase::Buffering, None);
+        out.push(1, &vec![[0.5; 2]; 20_000]);
+        let mut silent = 0;
+        for _ in 0..50 {
+            let (held, release) = (Barrier::new(2), AtomicBool::new(false));
+            thread::scope(|scope| {
+                scope.spawn(|| {
+                    let _state = out.state.lock().unwrap();
+                    held.wait();
+                    while !release.load(Ordering::Acquire) {
+                        std::hint::spin_loop();
+                    }
+                    // Still busy when the callback asks for the first time.
+                    let until = Instant::now() + Duration::from_micros(100);
+                    while Instant::now() < until {
+                        std::hint::spin_loop();
+                    }
+                });
+                held.wait();
+                release.store(true, Ordering::Release);
+                silent += usize::from(out.render_fixture(&mut [[0.0; 2]; 64]) == 0);
+            });
+        }
+        // A loaded machine may take the other thread off its core.
+        assert!(silent < 10, "{silent} of 50 blocks were silent");
     }
 
     #[test]

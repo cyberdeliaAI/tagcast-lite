@@ -838,8 +838,33 @@ pub(super) fn focus_ring_inside(ui: &Ui, response: &Response, rect: Rect, radius
 
 /// A borderless icon button. `tip` is its tooltip and accessible name.
 pub fn icon_button(ui: &mut Ui, icon: Icon, size: f32, color: Color32, tip: &str) -> Response {
-    let colors = colors(ui.ctx());
     let (rect, response) = ui.allocate_exact_size(Vec2::splat(size), Sense::click());
+    draw_icon_button(ui, response, rect, icon, color, tip)
+}
+
+/// An icon button in a fixed place. Its own `id` keeps keyboard focus on it
+/// when buttons around it come and go.
+pub fn icon_button_at(
+    ui: &Ui,
+    id: egui::Id,
+    rect: Rect,
+    icon: Icon,
+    color: Color32,
+    tip: &str,
+) -> Response {
+    let response = ui.interact(rect, id, Sense::click());
+    draw_icon_button(ui, response, rect, icon, color, tip)
+}
+
+fn draw_icon_button(
+    ui: &Ui,
+    response: Response,
+    rect: Rect,
+    icon: Icon,
+    color: Color32,
+    tip: &str,
+) -> Response {
+    let colors = colors(ui.ctx());
     follow_focus(&response);
     if !tip.is_empty() {
         response
@@ -858,7 +883,7 @@ pub fn icon_button(ui: &mut Ui, icon: Icon, size: f32, color: Color32, tip: &str
             ui.painter()
                 .rect_filled(rect, radius, colors.surface_hi.gamma_multiply(0.8));
         }
-        paint_icon(ui.painter(), rect.shrink(size * 0.22), icon, color);
+        paint_icon(ui.painter(), rect.shrink(rect.width() * 0.22), icon, color);
         focus_ring(ui, &response, rect, radius);
     }
     if tip.is_empty() {
@@ -1101,7 +1126,13 @@ pub fn toggle(ui: &mut Ui, on: &mut bool, label: &str) -> Response {
         let painter = ui.painter();
         painter.rect_filled(rect, CornerRadius::same(11), track.gamma_multiply(dim));
         let x = egui::lerp(rect.left() + 11.0..=rect.right() - 11.0, t);
-        painter.circle_filled(pos2(x, rect.center().y), 8.0, knob.gamma_multiply(dim));
+        let center = pos2(x, rect.center().y);
+        painter.circle_filled(center, 8.0, knob.gamma_multiply(dim));
+        // Switched off, the track and knob are too close to the card's colour
+        // to stand out on their own.
+        let edge = Stroke::new(1.0, colors.muted.gamma_multiply(dim * (1.0 - t)));
+        painter.rect_stroke(rect, CornerRadius::same(11), edge, StrokeKind::Inside);
+        painter.circle_stroke(center, 7.5, edge);
         focus_ring(ui, &response, rect, CornerRadius::same(11));
     }
     response.on_hover_cursor(egui::CursorIcon::PointingHand)

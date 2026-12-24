@@ -352,7 +352,9 @@ impl SettingsWindow {
                                 if ui.selectable_label(!lastfm, "Shared genres").clicked() {
                                     actions.push(Action::SetSharedGenresOnly(true));
                                 }
-                            });
+                            })
+                            .response
+                            .accessible_name("Recommendation source");
                     } else {
                         ui.label("Shared genres");
                     }
@@ -841,7 +843,10 @@ impl SettingsWindow {
         caption(ui, "IBROADCAST");
         card(ui, |ui| {
             if self.confirm_sign_out {
-                let detail = ("Playback stops and the queue is cleared.", colors.muted);
+                let detail = (
+                    "Playback stops. Your queue returns when you sign in again.",
+                    colors.muted,
+                );
                 row(ui, "Sign out of iBroadcast?", Some(detail), |ui| {
                     if theme::button(ui, "Sign out", Tone::Danger).clicked() {
                         actions.push(Action::SignOut);
@@ -1115,7 +1120,9 @@ fn playback(ui: &mut Ui, state: &SettingsState<'_>, actions: &mut Vec<Action>) {
                                 actions.push(Action::SetQuality(quality));
                             }
                         }
-                    });
+                    })
+                    .response
+                    .accessible_name("Quality");
             });
         });
         divider(ui);
@@ -1203,7 +1210,9 @@ fn playback(ui: &mut Ui, state: &SettingsState<'_>, actions: &mut Vec<Action>) {
                             actions.push(Action::SetOutputDevice(Some(name.clone())));
                         }
                     }
-                });
+                })
+                .response
+                .accessible_name("Audio output");
         });
     });
 }
@@ -1236,6 +1245,14 @@ fn shortcuts(ui: &mut Ui) {
                 ("Search", vec![with("K"), with("F")]),
                 ("Show or hide Up next", vec![with("U")]),
                 ("Open or close Now playing", vec![with("L")]),
+                (
+                    "Open or close the mini player",
+                    vec![with(if cfg!(target_os = "macos") {
+                        "⇧ M"
+                    } else {
+                        "Shift M"
+                    })],
+                ),
                 (
                     "Show or hide the sidebar",
                     vec![with(if cfg!(target_os = "macos") {
@@ -1656,7 +1673,8 @@ fn editor(ui: &mut Ui, draft: &mut Draft) {
                             .char_limit(60)
                             .margin(Margin::symmetric(8, 5))
                             .desired_width(150.0),
-                    );
+                    )
+                    .accessible_name("Theme name");
                 });
                 divider(ui);
                 let detail = (
@@ -2133,8 +2151,15 @@ mod tests {
         for palette in presets() {
             for dark in [false, true] {
                 let colors = palette.colors(dark);
-                for (name, text) in [("secondary", colors.muted), ("subtle", colors.faint)] {
-                    let contrast = theme::contrast(text, colors.bg);
+                for (name, text, surface) in [
+                    ("secondary", colors.muted, colors.bg),
+                    ("subtle", colors.faint, colors.bg),
+                    ("accent", colors.accent_text, colors.bg),
+                    ("accent", colors.accent_text, colors.sidebar),
+                    ("accent", colors.accent_text, colors.bar),
+                    ("accent", colors.accent_text, colors.surface),
+                ] {
+                    let contrast = theme::contrast(text, surface);
                     assert!(
                         contrast >= 4.5,
                         "{} {} {name} text: {contrast:.2}",

@@ -142,7 +142,48 @@ fn exact_flac(samples: &[f32], offset: f64) -> f32 {
         .fold(0.0, f32::max)
 }
 
+/// A server that keeps refusing gets every attempt before playback stops.
+fn lasting_outage(checks: &mut Checks) {
+    checks.play("always.mp3", None, None, "mp3", Quality::K128, false);
+    until(25, || {
+        matches!(checks.out.snapshot().phase, Phase::Failed(_))
+    });
+    assert_eq!(checks.out.snapshot().recoveries, 5);
+}
+
+/// Without byte ranges the player has to download everything it already played
+/// again, here for longer than ten seconds.
+fn slow_restart(checks: &mut Checks) {
+    checks.play(
+        "chunked-restart.mp3",
+        None,
+        None,
+        "mp3",
+        Quality::K128,
+        false,
+    );
+    let deadline = Instant::now() + Duration::from_secs(40);
+    let mut pcm = Vec::new();
+    loop {
+        let state = checks.tick(deadline, false, &mut pcm);
+        assert!(!matches!(state.phase, Phase::Failed(_)), "{state:?}");
+        if state.phase == Phase::Ended {
+            assert_eq!(state.recoveries, 1);
+            break;
+        }
+    }
+    let at = |second: usize| second * RATE as usize;
+    assert!(pcm.len().abs_diff(at(16)) < 4_800, "{} frames", pcm.len());
+    freq(&pcm[at(15) + 4_800..at(16) - 4_800], 895.0);
+}
+
 fn verify(checks: &mut Checks) -> Value {
+    // These mostly wait, so they run next to the other checks.
+    let slow = [lasting_outage, slow_restart].map(|check| {
+        let mut own = Checks::new(checks.base.clone(), Output::new(RATE)).unwrap();
+        own.out.set_volume(0.8);
+        thread::spawn(move || check(&mut own))
+    });
     checks.play("range.flac", None, None, "flac", Quality::Original, false);
     let (_, initial) = checks.hear(12_000, false);
     let forward = checks.seek(12.25, 8_000);
@@ -205,13 +246,11 @@ fn verify(checks: &mut Checks) -> Value {
     checks.out.pause(false);
     checks.hear(4800, false);
 
-    for (file, count) in [("always.mp3", 1), ("missing.mp3", 0)] {
-        checks.play(file, None, None, "mp3", Quality::K128, false);
-        until(4, || {
-            matches!(checks.out.snapshot().phase, Phase::Failed(_))
-        });
-        assert_eq!(checks.out.snapshot().recoveries, count);
-    }
+    checks.play("missing.mp3", None, None, "mp3", Quality::K128, false);
+    until(4, || {
+        matches!(checks.out.snapshot().phase, Phase::Failed(_))
+    });
+    assert_eq!(checks.out.snapshot().recoveries, 0);
 
     checks.play(
         "fallback.mp3",
@@ -310,6 +349,9 @@ fn verify(checks: &mut Checks) -> Value {
         (resampled_duration - 16.0).abs() < 0.002,
         "Incorrect resampled duration: {resampled_duration}"
     );
+    for check in slow {
+        check.join().expect("A slow recovery check failed");
+    }
 
     json!({
         "range_flac_seek_seconds": [12.25, 2.25],
@@ -321,6 +363,8 @@ fn verify(checks: &mut Checks) -> Value {
         "44100_to_48000_hz_resampled_track_end_seconds": resampled_duration,
         "paused_play_preserved": true,
         "http_503_retried_once": true,
+        "lasting_http_503_attempts": 6,
+        "slow_chunked_restart_resumed": true,
         "http_404_not_retried": true,
         "hls_seek_seconds": 8.25,
         "hls_event_started": true,

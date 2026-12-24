@@ -275,6 +275,8 @@ fn install_dock_menu(menu: &Menu) -> bool {
 /// What the menus show, compared each frame so they change only when it does.
 #[derive(Clone, PartialEq, Eq)]
 pub struct State {
+    /// Signed in, also while the first load has failed.
+    pub signed_in: bool,
     /// Signed in with a library on screen.
     pub library: bool,
     pub lyrics: bool,
@@ -536,9 +538,11 @@ impl MenuBar {
         items
             .now_playing
             .set_checked(state.now_playing || state.lyrics);
-        items.mini.set_enabled(state.library && !state.lyrics);
+        items
+            .mini
+            .set_enabled(state.library && !state.lyrics && !state.dialog);
         items.mini.set_checked(state.mini);
-        items.reload.set_enabled(state.library);
+        items.reload.set_enabled(state.signed_in);
         let play = if state.playing { "Pause" } else { "Play" };
         for (play_item, next, previous) in [
             (&items.play, &items.next, &items.previous),
@@ -569,8 +573,10 @@ impl App {
     pub(super) fn menu_state(&self) -> State {
         let lyrics = self.now.lyrics_focused();
         let entry = self.queue.current_entry();
+        let signed_in = matches!(self.stage, Stage::Ready);
         State {
-            library: matches!(self.stage, Stage::Ready) && self.catalog.is_some(),
+            signed_in,
+            library: signed_in && self.catalog.is_some(),
             lyrics,
             dialog: self.playlists.is_open(),
             // As the top bar's back button: Back leaves full-screen lyrics and Now playing first.
@@ -653,7 +659,7 @@ impl App {
                 Command::MiniPlayer if state.library && !state.lyrics => {
                     actions.push(Action::ToggleMiniPlayer);
                 }
-                Command::Reload if state.library => actions.push(Action::Reload),
+                Command::Reload if state.signed_in => actions.push(Action::Reload),
                 Command::PlayPause if state.track => actions.push(Action::TogglePlay),
                 Command::Next if state.track => actions.push(Action::Next),
                 Command::Previous if state.track => actions.push(Action::Previous),

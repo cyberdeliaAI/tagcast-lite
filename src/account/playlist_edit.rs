@@ -33,6 +33,41 @@ impl Target {
     }
 }
 
+/// The library on iBroadcast as one round of additions found it. An addition
+/// changes only the playlist it goes to, so one look serves every target.
+#[derive(Default)]
+pub struct Checked {
+    stamp: Option<LibraryStamp>,
+    library: Option<Value>,
+}
+
+impl Checked {
+    /// The tracks `target` still needs. `read` fetches the status or the library.
+    fn missing(
+        &mut self,
+        target: &Target,
+        owner: &str,
+        mut read: impl FnMut(&str) -> Result<Value>,
+    ) -> Result<Vec<u64>> {
+        let stamp = match &self.stamp {
+            Some(stamp) => stamp,
+            None => {
+                let stamp = LibraryStamp::from_status(&read("status")?)?;
+                check_owner(&stamp, owner)?;
+                self.stamp.insert(stamp)
+            }
+        };
+        if !stamp.revision.is_empty() && *stamp == target.library {
+            return Ok(target.missing.clone());
+        }
+        let library = match &self.library {
+            Some(library) => library,
+            None => self.library.insert(read("library")?),
+        };
+        inspect(library, target)
+    }
+}
+
 /// Keeps the source order and skips both existing tracks and repeated IDs.
 pub fn missing_tracks(tracks: &[u64], existing: impl IntoIterator<Item = u64>) -> Vec<u64> {
     let mut existing = existing.into_iter();
@@ -168,20 +203,18 @@ impl PlaylistAccess {
         })
     }
 
-    pub fn append(&self, target: &Target, stop: &CancellationToken) -> Result<Outcome> {
+    /// Adds the missing tracks. Use one `checked` for all playlists of a round.
+    pub fn append(
+        &self,
+        target: &Target,
+        checked: &mut Checked,
+        stop: &CancellationToken,
+    ) -> Result<Outcome> {
         check_owner(&target.library, &self.owner)?;
         self.session.publish(|| Ok(()))?;
-        let status = self.account.read_api(stop, "status")?;
-        let stamp = LibraryStamp::from_status(&status)?;
-        check_owner(&stamp, &self.owner)?;
-        let refreshed;
-        let missing = if !stamp.revision.is_empty() && stamp == target.library {
-            &target.missing
-        } else {
-            let library = self.account.read_api(stop, "library")?;
-            refreshed = inspect(&library, target)?;
-            &refreshed
-        };
+        let missing = checked.missing(target, &self.owner, |mode| {
+            self.account.read_api(stop, mode)
+        })?;
         if missing.is_empty() {
             return Ok(Outcome::AlreadyPresent);
         }
@@ -355,6 +388,50 @@ mod tests {
         let old: Tokens = serde_json::from_value(old).unwrap();
         assert!(!grant_matches(&old, "42"));
         assert!(!old.playlist_editing_off);
+    }
+
+    #[test]
+    fn a_round_of_additions_reads_the_library_at_most_once() {
+        let library = json!({"library": {
+            "tracks": {"101": {"title": "One", "file": "/128/example/101"},
+                       "102": {"title": "Two", "file": "/128/example/102"}},
+            "albums": {},
+            "artists": {},
+            "playlists": {"10": {"name": "First", "tracks": []},
+                          "11": {"name": "Second", "tracks": [101]},
+                          "12": {"name": "Renamed", "tracks": []}},
+        }});
+        let playlist = |id, title: &str| Playlist {
+            id,
+            title: title.into(),
+            ..Library::parse(&library).unwrap().playlists.remove(0)
+        };
+        let status =
+            |revision: &str| json!({"user": {"id": "42"}, "status": {"lastmodified": revision}});
+        let stamp = LibraryStamp::from_status(&status("1")).unwrap();
+        let targets = [(10, "First"), (11, "Second"), (12, "Third")]
+            .map(|(id, title)| Target::new(stamp.clone(), &playlist(id, title), vec![101, 102]));
+        for (revision, expected) in [("1", vec!["status"]), ("2", vec!["status", "library"])] {
+            let mut reads = Vec::new();
+            let mut checked = Checked::default();
+            let missing = targets.each_ref().map(|target| {
+                checked.missing(target, "42", |mode| {
+                    reads.push(mode.to_owned());
+                    Ok(match mode {
+                        "status" => status(revision),
+                        _ => library.clone(),
+                    })
+                })
+            });
+            assert_eq!(reads, expected);
+            assert_eq!(missing[0].as_deref(), Ok([101, 102].as_slice()));
+            if revision == "2" {
+                assert_eq!(missing[1].as_deref(), Ok([102].as_slice()));
+                assert!(missing[2].is_err(), "a renamed playlist is not touched");
+            }
+        }
+        let other = Checked::default().missing(&targets[0], "43", |_| Ok(status("1")));
+        assert!(other.is_err(), "another account");
     }
 
     #[test]

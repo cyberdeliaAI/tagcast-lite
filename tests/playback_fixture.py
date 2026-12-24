@@ -114,6 +114,15 @@ class Handler(http.server.BaseHTTPRequestHandler):
             self.send_header("Content-Type", "audio/mpeg")
             self.end_headers()
             for start in range(0, len(body), 8192):
+                if path == "chunked-restart.mp3":
+                    # Drops after ten seconds of audio. The second request is
+                    # slower than that to get back to the same place.
+                    if attempt == 1 and start >= 160_000:
+                        self.connection.shutdown(socket.SHUT_RDWR)
+                        self.close_connection = True
+                        return
+                    if attempt == 2 and start < 160_000:
+                        time.sleep(0.7)
                 chunk = body[start:start + 8192]
                 self.wfile.write(f"{len(chunk):x}\r\n".encode() + chunk + b"\r\n")
                 if path == "chunked-slow.mp3":
@@ -189,9 +198,10 @@ def main():
                 report["verified_nonzero_http_ranges"] = sum(
                     bool(header and header != "bytes=0-") for _, header in server.log)
                 assert report["verified_nonzero_http_ranges"] > 0
-                assert server.count["always.mp3"] == 2
+                assert server.count["always.mp3"] == 6
                 assert server.count["once.mp3"] == 2
                 assert server.count["missing.mp3"] == 1
+                assert server.count["chunked-restart.mp3"] == 2
                 assert server.count["drop.flac"] > 1
                 assert server.count["chunked-slow.mp3"] == 1
                 encoded = json.dumps(report, indent=2) + "\n"

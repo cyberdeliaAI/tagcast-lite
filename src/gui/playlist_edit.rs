@@ -7,7 +7,7 @@ use tagcast_player::{
     CancellationToken, Failure, Result,
     account::{
         Account, Session, fold,
-        playlist_edit::{Outcome, PlaylistAccess, Target, missing_tracks},
+        playlist_edit::{Checked, Outcome, PlaylistAccess, Target, missing_tracks},
     },
 };
 
@@ -575,7 +575,8 @@ impl App {
                 dialog.work = Work::Saving;
                 thread::spawn(move || {
                     let stop = CancellationToken::new();
-                    let append = |target: &Target| access.append(target, &stop);
+                    let mut checked = Checked::default();
+                    let mut append = |target: &Target| access.append(target, &mut checked, &stop);
                     if let [(_, target)] = targets.as_slice() {
                         publish(Reply::Added(append(target)));
                     } else {

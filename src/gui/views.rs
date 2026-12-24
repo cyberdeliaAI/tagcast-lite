@@ -88,8 +88,11 @@ const NARROW_LIST: f32 = 640.0;
 /// Reserve the date column on narrower tables only when it is pinned.
 const NARROW_DATE: f32 = 560.0;
 
+#[cfg_attr(test, derive(Debug, PartialEq))]
 enum RowEvent {
     Play(usize),
+    /// Pause or resume the song that is playing in this row.
+    Toggle,
     Next(usize),
     Enqueue(usize),
     AddToPlaylist(u64),
@@ -229,7 +232,7 @@ fn header_row(
     prefs: &mut ColumnPrefs,
 ) -> Option<SongSort> {
     let colors = theme::colors(ui.ctx());
-    let (rect, header) = ui.allocate_exact_size(vec2(ui.available_width(), 26.0), Sense::click());
+    let (rect, header) = ui.allocate_exact_size(vec2(ui.available_width(), 26.0), Sense::CLICK);
     let cols = Columns::new(rect.left() + 8.0, rect.width() - 16.0, style, prefs);
     let mut clicked = None;
     let mut cell = |range: Option<Rangef>, label: &str, key: Option<SongSort>, right: bool| {
@@ -316,7 +319,7 @@ fn header_row(
             .interact(
                 handle,
                 ui.scope_id().with(("column-edge", left_index)),
-                Sense::drag(),
+                Sense::CLICK | Sense::DRAG,
             )
             .on_hover_cursor(CursorIcon::ResizeColumn);
         if response.hovered() || response.dragged() {
@@ -329,7 +332,8 @@ fn header_row(
         if response.dragged() {
             let delta = response.drag_delta().x / cols.unit;
             let (a, b) = (prefs.widths[left_index], prefs.widths[right_index]);
-            let delta = delta.clamp(MIN_SHARE - a, b - MIN_SHARE);
+            // Rounding can leave a column just under its minimum.
+            let delta = delta.clamp((MIN_SHARE - a).min(0.0), (b - MIN_SHARE).max(0.0));
             prefs.widths[left_index] = a + delta;
             prefs.widths[right_index] = b - delta;
         }
@@ -367,7 +371,8 @@ fn header_row(
             button.request_focus();
         }
     }
-    header.context_menu(&mut menu);
+    // The column names lie on top of the header and take the clicks.
+    header.container_context_menu(&mut menu);
     ui.painter().hline(
         rect.x_range(),
         rect.bottom() - 0.5,
@@ -498,22 +503,35 @@ fn track_row(
     events: &mut Vec<RowEvent>,
 ) {
     let colors = theme::colors(ui.ctx());
-    let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), ROW), Sense::click());
+    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), ROW), Sense::hover());
+    let id = ui.scope_id().with(("track-row", row));
+    let more_button = id.with("more-button");
+    // As for album tiles: read before the row registers and may hand focus on.
+    let focused = ui.memory(|memory| memory.has_focus(id) || memory.has_focus(more_button));
+    let response = ui.interact(rect, id, Sense::click());
     theme::follow_focus(&response);
     let enabled = ui.is_enabled();
     response.widget_info(|| {
-        let name = if style.artist && !track.artist.is_empty() {
-            format!("{}, {}", track.title, catalog::artist_label(&track.artist))
-        } else {
-            track.title.clone()
-        };
+        let mut name = track.title.clone();
+        if style.artist && !track.artist.is_empty() {
+            name = format!("{name}, {}", catalog::artist_label(&track.artist));
+        }
+        if state.current {
+            name += if state.playing {
+                ", playing"
+            } else {
+                ", paused"
+            };
+        }
+        if state.favourite != Favourite::No {
+            name += ", favourite";
+        }
         egui::WidgetInfo::selected(egui::Role::Row, enabled, state.selected, name)
     });
     if !ui.is_rect_visible(rect) {
         return;
     }
     theme::focus_ring_inside(ui, &response, rect, CornerRadius::same(6));
-    let id = ui.scope_id().with(("track-row", row));
     let more_id = id.with("more");
     let menu_open = egui::Popup::is_id_open(ui.ctx(), more_id);
     let hovered = ui.rect_contains_pointer(rect) || response.context_menu_opened() || menu_open;
@@ -555,8 +573,14 @@ fn track_row(
     if hovered {
         let target = if cover { cover_rect } else { number_rect };
         let play = ui.interact(target, id.with("play"), Sense::click());
+        let (icon, verb) = match (state.current, state.playing) {
+            (true, true) => (Icon::Pause, "Pause"),
+            (true, false) => (Icon::Play, "Resume"),
+            _ => (Icon::Play, "Play"),
+        };
         play.widget_info(|| {
-            egui::WidgetInfo::labeled(egui::Role::Button, enabled, format!("Play {}", track.title))
+            let name = format!("{verb} {}", track.title);
+            egui::WidgetInfo::labeled(egui::Role::Button, enabled, name)
         });
         if let Some(veil) = icon_fill {
             painter.rect_filled(cover_rect, CornerRadius::same(4), veil);
@@ -568,18 +592,13 @@ fn track_row(
         } else {
             colors.text
         };
-        paint_icon(
-            &painter,
-            icon_rect,
-            if state.current && state.playing {
-                Icon::Pause
-            } else {
-                Icon::Play
-            },
-            ink,
-        );
+        paint_icon(&painter, icon_rect, icon, ink);
         if play.on_hover_cursor(CursorIcon::PointingHand).clicked() {
-            events.push(RowEvent::Play(row));
+            events.push(if state.current {
+                RowEvent::Toggle
+            } else {
+                RowEvent::Play(row)
+            });
         }
     } else if state.current {
         if let Some(veil) = icon_fill {
@@ -622,7 +641,7 @@ fn track_row(
         font.clone()
     };
     let starred = state.favourite != Favourite::No;
-    let (title_range, artist_range, album_range) = cols.text(hovered || starred);
+    let (title_range, artist_range, album_range) = cols.text(hovered || focused || starred);
     let split = catalog::edition_start(&track.title).unwrap_or(track.title.len());
     theme::clipped_split(
         &painter,
@@ -720,7 +739,7 @@ fn track_row(
         );
     }
 
-    // A favourite always shows its star; the ⋯ button only on hover.
+    // A favourite always shows its star; the ⋯ button only on hover or focus.
     let star_rect = Rect::from_center_size(pos2(cols.actions.min + 13.0, y), Vec2::splat(24.0));
     let more_rect = Rect::from_center_size(pos2(cols.actions.min + 39.0, y), Vec2::splat(24.0));
     if hovered || starred {
@@ -729,18 +748,31 @@ fn track_row(
             Favourite::Local => ("Remove from Favourites", colors.accent_text),
             Favourite::No => ("Add to Favourites on this computer", colors.muted),
         };
-        let mut child = ui.new_child(UiBuilder::new().max_rect(star_rect));
-        let star = theme::icon_button(&mut child, Icon::Star(starred), 24.0, color, tip);
+        let star = theme::icon_button_at(
+            ui,
+            id.with("star"),
+            star_rect,
+            Icon::Star(starred),
+            color,
+            tip,
+        );
         if star.clicked() && state.favourite != Favourite::Remote {
             events.push(RowEvent::Star(track.id));
         }
     }
-    if hovered {
-        let mut child = ui.new_child(UiBuilder::new().max_rect(more_rect));
-        let more = theme::icon_button(&mut child, Icon::More, 24.0, colors.muted, "More");
+    if hovered || focused {
+        let more =
+            theme::icon_button_at(ui, more_button, more_rect, Icon::More, colors.muted, "More");
         egui::Popup::menu(&more)
             .id(more_id)
             .show(|ui| row_menu(ui, row, track, style, &state, album_name.is_some(), events));
+        // Escape hands focus back to the button, as on album tiles.
+        if menu_open
+            && !egui::Popup::is_id_open(ui.ctx(), more_id)
+            && ui.input(|input| input.key_pressed(egui::Key::Escape))
+        {
+            more.request_focus();
+        }
     }
 
     let time = if track.seconds > 0.0 {
@@ -759,11 +791,11 @@ fn track_row(
         && hovered
     {
         let r = Rect::from_center_size(pos2(range.center(), y), Vec2::splat(24.0));
-        let mut child = ui.new_child(UiBuilder::new().max_rect(r));
-        if theme::icon_button(
-            &mut child,
+        if theme::icon_button_at(
+            ui,
+            id.with("remove"),
+            r,
             Icon::Close,
-            24.0,
             colors.muted,
             "Remove from queue",
         )
@@ -773,7 +805,9 @@ fn track_row(
         }
     }
 
-    if response.double_clicked() {
+    // egui reports Enter on the focused row as a click, like Space.
+    let enter = response.has_focus() && ui.input(|input| input.key_pressed(egui::Key::Enter));
+    if response.double_clicked() || (enter && response.clicked()) {
         events.push(RowEvent::Play(row));
     } else if response.clicked() {
         events.push(RowEvent::Select(track.id));
@@ -1029,6 +1063,7 @@ fn row_actions(
 ) {
     for event in events {
         match event {
+            RowEvent::Toggle => actions.push(Action::TogglePlay),
             RowEvent::Play(row) => actions.push(Action::Play {
                 tracks: rows.to_vec(),
                 start: Some(row),
@@ -3208,7 +3243,7 @@ impl App {
         let drag = ui.interact(
             ui.clip_rect(),
             Id::unique("toolbar-drag"),
-            Sense::click_and_drag(),
+            Sense::CLICK | Sense::DRAG,
         );
         if drag.drag_started() {
             ui.ctx().send_viewport_cmd(egui::ViewportCommand::StartDrag);
@@ -3286,7 +3321,36 @@ impl App {
         }
     }
 
+    /// The saved library still opens when iBroadcast refuses the session, but
+    /// nothing plays or updates until the user signs in again.
+    fn session_ended(&self, ui: &mut Ui, actions: &mut Vec<Action>) {
+        let refused = self.library_error == Some(Failure::Auth)
+            || self.player.output.snapshot().phase == Phase::Failed(Failure::Auth);
+        if self.catalog.is_none() || !refused {
+            return;
+        }
+        let colors = theme::colors(ui.ctx());
+        theme::panel(colors.surface, egui::Margin::symmetric(10, 6)).show(ui, |ui| {
+            ui.horizontal_wrapped(|ui| {
+                ui.label(
+                    RichText::new("iBroadcast refused the session")
+                        .strong()
+                        .color(colors.warn),
+                );
+                if ui
+                    .button("Sign in again")
+                    .on_hover_text("Your queue, favourites and mixes return after you sign in.")
+                    .clicked()
+                {
+                    actions.push(Action::SignOut);
+                }
+            });
+        });
+        ui.add_space(6.0);
+    }
+
     pub(super) fn playback_recovery(&self, ui: &mut Ui, actions: &mut Vec<Action>) {
+        self.session_ended(ui, actions);
         let snapshot = self.player.output.snapshot();
         let Some(error) = playback_interruption(&snapshot) else {
             return;
@@ -4561,17 +4625,18 @@ impl App {
             let sort = *artist_sort;
             let random = sort == ArtistSort::Random;
             if theme::chip(ui, "Name", !random)
-                .on_hover_text("Sort by name.")
+                .on_hover_text("Sort by name. Click again to reverse the order.")
                 .clicked()
-                && random
             {
-                *artist_sort = ArtistSort::Name;
+                *artist_sort = match sort {
+                    ArtistSort::Name => ArtistSort::ReverseName,
+                    _ => ArtistSort::Name,
+                };
                 reset = true;
             }
             if theme::chip(ui, "Random", random)
-                .on_hover_text("Show the artists in random order.")
+                .on_hover_text("Show the artists in random order. Click again to reshuffle.")
                 .clicked()
-                && !random
             {
                 *artist_sort = ArtistSort::Random;
                 reset = true;
@@ -5379,6 +5444,7 @@ impl App {
         self.queue_scroll.offset = drawn.inner.state.clamped_offset().y;
         for event in events {
             match event {
+                RowEvent::Toggle => actions.push(Action::TogglePlay),
                 RowEvent::Play(row) => actions.push(Action::QueueJump(row)),
                 RowEvent::Remove(row) => actions.push(Action::QueueRemove(row)),
                 RowEvent::AddToPlaylist(id) => {
@@ -5792,7 +5858,7 @@ impl App {
         let entry = self.queue.current_entry().cloned();
         let full = ui.max_rect();
         let left_w = (full.width() * 0.3).clamp(220.0, 360.0);
-        let right_w = (full.width() * 0.26).clamp(190.0, 300.0);
+        let right_w = (full.width() * 0.26).clamp(190.0, 320.0);
         let left = Rect::from_min_size(full.min, vec2(left_w, full.height()));
         let right = Rect::from_min_max(pos2(full.right() - right_w, full.top()), full.max);
         let center = Rect::from_min_max(
@@ -5909,7 +5975,14 @@ impl App {
                     color,
                     width,
                 );
-                if color == colors.muted && !matches!(snapshot.phase, Phase::Buffering) {
+                if color != colors.muted {
+                    // Messages rarely fit on this line.
+                    let status = ui.interact(sub, Id::unique("np-status"), Sense::hover());
+                    status.widget_info(|| {
+                        egui::WidgetInfo::labeled(egui::Role::Status, true, line.clone())
+                    });
+                    status.on_hover_text(&line);
+                } else if !matches!(snapshot.phase, Phase::Buffering) {
                     let artist_click = ui.interact(sub, Id::unique("np-artist"), Sense::click());
                     // Screen readers hear whom the link opens, like the title's album link.
                     artist_click.widget_info(|| {
@@ -5988,9 +6061,7 @@ impl App {
             let rect = Rect::from_center_size(pos2(x, cy), Vec2::splat(size));
             let mut child = ui.new_child(UiBuilder::new().max_rect(rect));
             child
-                .add_enabled_ui(enabled, |ui| {
-                    theme::icon_button(ui, icon, size, color, tip).clicked()
-                })
+                .add_enabled_ui(enabled, |ui| theme::icon_button(ui, icon, size, color, tip))
                 .inner
         };
         if let Some(entry) = &entry {
@@ -6007,6 +6078,7 @@ impl App {
                     ADD_TO_PLAYLIST,
                     true,
                 )
+                .clicked()
             {
                 actions.push(Action::OpenPlaylistEdit(Selection::Song(entry.track.id)));
             }
@@ -6016,7 +6088,8 @@ impl App {
         } else {
             colors.muted
         };
-        if button(
+        let shuffled = self.settings.shuffle;
+        let shuffle = button(
             ui,
             cx - outer_offset,
             32.0,
@@ -6024,8 +6097,12 @@ impl App {
             shuffle_color,
             "Shuffle",
             true,
-        ) {
-            actions.push(Action::SetShuffle(!self.settings.shuffle));
+        );
+        shuffle.widget_info(|| {
+            egui::WidgetInfo::selected(egui::Role::Button, true, shuffled, "Shuffle")
+        });
+        if shuffle.clicked() {
+            actions.push(Action::SetShuffle(!shuffled));
         }
         if button(
             ui,
@@ -6035,7 +6112,9 @@ impl App {
             colors.text,
             "Previous",
             has_track,
-        ) {
+        )
+        .clicked()
+        {
             actions.push(Action::Previous);
         }
         if play_button(
@@ -6057,7 +6136,9 @@ impl App {
             colors.text,
             "Next",
             has_track,
-        ) {
+        )
+        .clicked()
+        {
             actions.push(Action::Next);
         }
         let (repeat_icon, repeat_color, repeat_tip) = match self.settings.repeat {
@@ -6065,7 +6146,8 @@ impl App {
             Repeat::All => (Icon::Repeat, colors.accent_text, "Repeat all"),
             Repeat::One => (Icon::RepeatOne, colors.accent_text, "Repeat one"),
         };
-        if button(
+        let repeating = self.settings.repeat != Repeat::Off;
+        let repeat = button(
             ui,
             cx + outer_offset,
             32.0,
@@ -6073,7 +6155,11 @@ impl App {
             repeat_color,
             repeat_tip,
             true,
-        ) {
+        );
+        repeat.widget_info(|| {
+            egui::WidgetInfo::selected(egui::Role::Button, true, repeating, repeat_tip)
+        });
+        if repeat.clicked() {
             actions.push(Action::CycleRepeat);
         }
         for (on, x) in [
@@ -6114,13 +6200,15 @@ impl App {
             "Volume",
             volume_bar,
             shown_volume,
+            0.05,
             true,
         );
         if dragging || release.is_some() {
             self.settings.volume = volume;
             self.settings.muted = false;
         }
-        let level = if self.settings.muted || self.settings.volume < 0.01 {
+        let silent = self.settings.muted || self.settings.volume < 0.01;
+        let level = if silent {
             Icon::Muted
         } else if self.settings.volume < 0.5 {
             Icon::Volume(1)
@@ -6135,15 +6223,15 @@ impl App {
             level,
             30.0,
             colors.muted,
-            if self.settings.muted {
-                "Unmute"
-            } else {
-                "Mute"
-            },
+            if silent { "Unmute" } else { "Mute" },
         )
         .clicked()
         {
-            self.settings.muted = !self.settings.muted;
+            self.settings.muted = !silent;
+            // Dragged down to nothing, there is no earlier volume to return to.
+            if silent && self.settings.volume < 0.01 {
+                self.settings.volume = 0.5;
+            }
         }
         let queue_rect =
             Rect::from_center_size(pos2(mute_rect.left() - 22.0, vy), Vec2::splat(30.0));
@@ -6219,14 +6307,24 @@ impl App {
         };
         let streaming = snapshot.route.is_some();
         if has_track && !route.is_empty() {
-            let galley =
-                ui.painter()
-                    .layout_no_wrap(route.clone(), strong(Size::MICRO), colors.muted);
-            let badge = Rect::from_min_size(
-                pos2(mini_rect.left() - 8.0 - galley.size().x - 18.0, vy - 12.0),
-                vec2(galley.size().x + 18.0, 24.0),
-            );
-            if badge.left() > right.left() {
+            // A narrow window drops the detail before it drops the pill, which
+            // is also the quality menu.
+            let short = match snapshot.route {
+                Some(Route::Hls(q)) => quality_label(q),
+                Some(Route::Direct(Quality::Original)) if !format.is_empty() => &format,
+                _ => &route,
+            };
+            let fitting = [route.as_str(), short].into_iter().find_map(|text| {
+                let galley =
+                    ui.painter()
+                        .layout_no_wrap(text.to_owned(), strong(Size::MICRO), colors.muted);
+                let badge = Rect::from_min_size(
+                    pos2(mini_rect.left() - 8.0 - galley.size().x - 18.0, vy - 12.0),
+                    vec2(galley.size().x + 18.0, 24.0),
+                );
+                (badge.left() >= right.left()).then_some((galley, badge))
+            });
+            if let Some((galley, badge)) = fitting {
                 let rate = snapshot
                     .source_rate
                     .map(|rate| {
@@ -6469,7 +6567,9 @@ impl App {
                 Phase::Playing | Phase::Buffering | Phase::Recovering
             );
         let fraction = duration.map_or(0.0, |d| (position / d).clamp(0.0, 1.0) as f32);
-        let (shown, release, _) = slider(ui, id, "Position", bar, fraction, can_seek);
+        // Ten seconds, like the arrow keys elsewhere in the window.
+        let step = duration.map_or(0.0, |d| (10.0 / d).min(1.0) as f32);
+        let (shown, release, _) = slider(ui, id, "Position", bar, fraction, step, can_seek);
         let shown_position = duration.map_or(position, |d| f64::from(shown) * d);
         let y = bar.center().y;
         ui.painter().text(
@@ -6506,6 +6606,7 @@ fn slider(
     label: &str,
     bar: Rect,
     fraction: f32,
+    step: f32,
     enabled: bool,
 ) -> (f32, Option<f32>, bool) {
     let colors = theme::colors(ui.ctx());
@@ -6519,6 +6620,45 @@ fn slider(
     response.widget_info(|| egui::WidgetInfo::slider(enabled, f64::from(fraction), label));
     let mut shown = fraction;
     let mut release = None;
+    if enabled {
+        use egui::accesskit::Action as Request;
+        ui.ctx().accesskit_node_builder(id, |node| {
+            node.set_min_numeric_value(0.0);
+            node.set_max_numeric_value(1.0);
+            node.set_numeric_value_step(f64::from(step));
+            node.add_action(Request::Increment);
+            node.add_action(Request::Decrement);
+        });
+        let focused = response.has_focus();
+        if focused {
+            // The arrow keys change the value here instead of moving focus.
+            let arrows = egui::EventFilter {
+                horizontal_arrows: true,
+                vertical_arrows: true,
+                ..Default::default()
+            };
+            ui.memory_mut(|memory| memory.set_focus_lock_filter(id, arrows));
+        }
+        let steps = ui.input(|input| {
+            let count = |keys: [egui::Key; 2], request| {
+                let pressed: usize = keys.map(|key| input.num_presses(key)).into_iter().sum();
+                let asked = input.num_accesskit_action_requests(id, request);
+                (if focused { pressed } else { 0 } + asked) as f32
+            };
+            count(
+                [egui::Key::ArrowRight, egui::Key::ArrowUp],
+                Request::Increment,
+            ) - count(
+                [egui::Key::ArrowLeft, egui::Key::ArrowDown],
+                Request::Decrement,
+            )
+        });
+        if steps != 0.0 {
+            shown = (fraction + steps * step).clamp(0.0, 1.0);
+            release = Some(shown);
+        }
+        theme::focus_ring(ui, &response, hit, CornerRadius::same(6));
+    }
     if enabled && let Some(pointer) = response.interact_pointer_pos() {
         let f = ((pointer.x - bar.left()) / bar.width()).clamp(0.0, 1.0);
         if response.dragged() || response.is_pointer_button_down_on() {
@@ -7479,6 +7619,287 @@ mod header_tests {
         assert!(title.right() <= button.left() - 16.0);
         assert!(title.width() > 300.0);
         assert!(part(&parts, "12 songs").is_none());
+    }
+}
+
+#[cfg(test)]
+mod row_tests {
+    use super::*;
+    use tagcast_player::account::Track;
+
+    struct Frame {
+        labels: Vec<(String, Rect)>,
+        focus: Option<String>,
+        events: Vec<RowEvent>,
+    }
+
+    impl Frame {
+        fn find(&self, label: &str) -> Option<Rect> {
+            self.labels
+                .iter()
+                .find(|(name, _)| name == label)
+                .map(|(_, rect)| *rect)
+        }
+    }
+
+    /// Three rows under a sortable header, the second one current.
+    struct Rows {
+        ctx: egui::Context,
+        columns: ColumnPrefs,
+        playing: bool,
+        starred: Option<usize>,
+    }
+
+    impl Rows {
+        fn new(playing: bool) -> Self {
+            let ctx = egui::Context::default();
+            theme::install(&ctx);
+            ctx.enable_accesskit();
+            Self {
+                ctx,
+                columns: ColumnPrefs::default(),
+                playing,
+                starred: None,
+            }
+        }
+
+        fn frame(&mut self, events: Vec<egui::Event>) -> Frame {
+            let raw = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(900.0, 300.0))),
+                events,
+                ..Default::default()
+            };
+            let style = ListStyle {
+                number: Number::Index,
+                artist: true,
+                album: true,
+                year: false,
+                added: false,
+                removable: false,
+            };
+            let mut row_events = Vec::new();
+            let mut output = self.ctx.run_ui(raw, |ui| {
+                let sort = Some((SongSort::Title, false));
+                header_row(ui, style, sort, &mut self.columns);
+                for (row, title) in ["One", "Two", "Three"].into_iter().enumerate() {
+                    let track = Track {
+                        title: title.into(),
+                        artist: "An Artist".into(),
+                        ..track(row as u64 + 1)
+                    };
+                    let state = RowState {
+                        current: row == 1,
+                        playing: self.playing,
+                        selected: false,
+                        dim: false,
+                        playlist_action: false,
+                        favourite: if self.starred == Some(row) {
+                            Favourite::Local
+                        } else {
+                            Favourite::No
+                        },
+                        cover: None,
+                        via: false,
+                    };
+                    track_row(
+                        ui,
+                        row,
+                        &track,
+                        row + 1,
+                        style,
+                        &self.columns,
+                        state,
+                        None,
+                        &mut row_events,
+                    );
+                }
+            });
+            output.textures_delta.clear();
+            let update = output.platform_output.accesskit_update.unwrap();
+            let label = |node: &egui::accesskit::Node| node.label().map(str::to_owned);
+            Frame {
+                focus: update
+                    .nodes
+                    .iter()
+                    .find(|(id, _)| *id == update.focus)
+                    .and_then(|(_, node)| label(node)),
+                labels: update
+                    .nodes
+                    .iter()
+                    .filter_map(|(_, node)| {
+                        let b = node.bounds()?;
+                        let rect = Rect::from_min_max(
+                            pos2(b.x0 as f32, b.y0 as f32),
+                            pos2(b.x1 as f32, b.y1 as f32),
+                        );
+                        Some((label(node)?, rect))
+                    })
+                    .collect(),
+                events: row_events,
+            }
+        }
+
+        fn press(&mut self, key: egui::Key) -> Frame {
+            let pressed = self.frame(vec![egui::Event::Key {
+                key,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            }]);
+            Frame {
+                events: pressed.events,
+                ..self.frame(Vec::new())
+            }
+        }
+
+        fn click(&mut self, pos: egui::Pos2, button: egui::PointerButton) -> Frame {
+            self.frame(vec![egui::Event::PointerMoved(pos)]);
+            let [down, up] = [true, false].map(|pressed| egui::Event::PointerButton {
+                pos,
+                button,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            });
+            self.frame(vec![down]);
+            let clicked = self.frame(vec![up]);
+            Frame {
+                events: clicked.events,
+                ..self.frame(Vec::new())
+            }
+        }
+
+        fn tab_to(&mut self, label: &str) {
+            for _ in 0..20 {
+                if self.press(egui::Key::Tab).focus.as_deref() == Some(label) {
+                    return;
+                }
+            }
+            panic!("{label} never took focus");
+        }
+    }
+
+    fn track(id: u64) -> Track {
+        Track {
+            id,
+            title: String::new(),
+            artist: String::new(),
+            album: "Album".into(),
+            album_id: 0,
+            disc: 0,
+            number: id,
+            seconds: 60.0,
+            replay_gain: None,
+            path: String::new(),
+            mime: String::new(),
+            artwork: 0,
+            year: 0,
+            added: 0,
+            album_artist: String::new(),
+            search: String::new(),
+        }
+    }
+
+    const PLAYING: &str = "Two, An Artist, playing";
+
+    #[test]
+    fn the_icon_of_the_current_song_pauses_and_resumes_it() {
+        for (playing, name) in [(true, "Pause Two"), (false, "Resume Two")] {
+            let mut rows = Rows::new(playing);
+            let label = if playing {
+                PLAYING
+            } else {
+                "Two, An Artist, paused"
+            };
+            let row = rows.frame(Vec::new()).find(label).unwrap();
+            let hovered = rows.frame(vec![egui::Event::PointerMoved(row.center())]);
+            let icon = hovered.find(name).expect("shown on hover");
+            let clicked = rows.click(icon.center(), egui::PointerButton::Primary);
+            assert_eq!(clicked.events, [RowEvent::Toggle]);
+        }
+        let mut rows = Rows::new(true);
+        let row = rows.frame(Vec::new()).find("One, An Artist").unwrap();
+        let hovered = rows.frame(vec![egui::Event::PointerMoved(row.center())]);
+        let icon = hovered.find("Play One").unwrap();
+        let clicked = rows.click(icon.center(), egui::PointerButton::Primary);
+        assert_eq!(clicked.events, [RowEvent::Play(0)]);
+    }
+
+    #[test]
+    fn songs_play_and_open_their_menu_from_the_keyboard() {
+        let mut rows = Rows::new(true);
+        rows.tab_to("Three, An Artist");
+        assert_eq!(
+            rows.press(egui::Key::Space).events,
+            [RowEvent::Select(3)],
+            "Space selects"
+        );
+        assert_eq!(rows.press(egui::Key::Enter).events, [RowEvent::Play(2)]);
+        assert_eq!(rows.press(egui::Key::Tab).focus.as_deref(), Some("More"));
+        let menu = rows.press(egui::Key::Enter);
+        assert!(menu.events.is_empty());
+        assert!(menu.find("Play next").is_some());
+        let closed = rows.press(egui::Key::Escape);
+        assert!(closed.find("Play next").is_none());
+        assert_eq!(closed.focus.as_deref(), Some("More"));
+    }
+
+    #[test]
+    fn focus_stays_on_its_song_when_buttons_appear_above_it() {
+        let mut rows = Rows::new(true);
+        rows.tab_to(PLAYING);
+        rows.starred = Some(0);
+        rows.frame(Vec::new());
+        assert_eq!(rows.frame(Vec::new()).focus.as_deref(), Some(PLAYING));
+        let first = rows.frame(Vec::new());
+        let first = first.find("One, An Artist, favourite").unwrap();
+        rows.frame(vec![egui::Event::PointerMoved(first.center())]);
+        assert_eq!(rows.frame(Vec::new()).focus.as_deref(), Some(PLAYING));
+    }
+
+    #[test]
+    fn right_clicking_a_column_name_opens_the_column_menu() {
+        let mut rows = Rows::new(false);
+        let title = rows.frame(Vec::new()).find("Sort by TITLE ↑").unwrap();
+        let open = rows.click(title.center(), egui::PointerButton::Secondary);
+        assert!(open.find("Reset column widths").is_some());
+    }
+
+    #[test]
+    fn sliders_answer_the_arrow_keys_when_focused() {
+        let ctx = egui::Context::default();
+        theme::install(&ctx);
+        let mut value = 0.5;
+        let mut frame = |key: Option<egui::Key>| {
+            let events = key.map(|key| egui::Event::Key {
+                key,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            });
+            let raw = egui::RawInput {
+                events: events.into_iter().collect(),
+                ..Default::default()
+            };
+            let mut output = ctx.run_ui(raw, |ui| {
+                let bar = Rect::from_min_size(pos2(20.0, 20.0), vec2(100.0, 4.0));
+                let (_, release, _) =
+                    slider(ui, Id::unique("volume"), "Volume", bar, value, 0.05, true);
+                value = release.unwrap_or(value);
+            });
+            output.textures_delta.clear();
+            value
+        };
+        assert_eq!(frame(Some(egui::Key::ArrowRight)), 0.5, "not focused yet");
+        frame(Some(egui::Key::Tab));
+        frame(None);
+        assert_eq!(frame(Some(egui::Key::ArrowRight)), 0.55);
+        assert_eq!(frame(Some(egui::Key::ArrowUp)), 0.6);
+        for _ in 0..20 {
+            frame(Some(egui::Key::ArrowLeft));
+        }
+        assert_eq!(frame(None), 0.0);
     }
 }
 

@@ -1,5 +1,30 @@
 # Changelog
 
+## Unreleased
+
+Playback that recovers from longer interruptions, and song lists that work the way they look.
+
+### Improved
+
+- **Playback recovery.** Lite now tries up to five times over about 15 seconds before playback stops, and starts counting again once a song plays normally. Streams without byte ranges get a minute instead of 12 seconds to return to the current position, which could end in "This position is not yet seekable". ([#20](https://github.com/cyberdeliaAI/tagcast-lite/issues/20))
+- **Add to several playlists.** Lite checks your library once per round instead of downloading it again for every playlist. ([#27](https://github.com/cyberdeliaAI/tagcast-lite/issues/27))
+- **Keyboard and screen readers.** Enter plays the focused song and its ⋯ menu can be reached with Tab. The position and volume bars answer the arrow keys. Song rows say what is playing or a favourite, Shuffle and Repeat say whether they are on, and menus in Settings have names.
+- **Session.** When iBroadcast refuses the session while your saved library is open, Lite shows a message with **Sign in again**. A short network or server problem no longer ends a sign-in that is waiting for your approval.
+- **Appearance.** Switches that are off have an outline, and accent text in the light Amber theme is darker.
+
+### Fixed
+
+- The Pause button on the playing song in a list pauses it. It used to restart the song and replace the queue.
+- Short clicks could occur when the window and the audio output used the player at the same moment.
+- Turning off Shuffle during a Play next song no longer ends playback after that song.
+- A queue of more than 10,000 songs is saved around the current song. It used to be lost on quitting.
+- Artist radio, Back, Forward and an open playlist survive a library update, such as after adding a song to a playlist.
+- The format pill stays visible for HLS and Original MP3 streams, and in smaller windows.
+- Right-clicking a column name in Songs opens the column menu, and double-clicking a column edge resets its width.
+- If saved favourites, mixes and history cannot be read, Lite keeps the file under another name instead of overwriting it.
+- Opening the mini player closes Settings, so its keyboard shortcuts work.
+- Choosing the same sleep timer again restarts it, the speaker button restores sound after dragging the volume to zero, and LRCLIB problems are no longer reported as iBroadcast problems.
+
 ## 0.8.2
 
 Keep playlist editing enabled between sessions and make the playlist picker easier to scroll.
