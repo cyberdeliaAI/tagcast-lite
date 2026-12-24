@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- Fixed three security issues in a library Tagcast Lite uses to read data and updated several other libraries.
+- Added weekly checks for newly reported security issues and pinned the tools used to build releases.
+
 ## 0.8.2
 
 Keep playlist editing enabled between sessions and make the playlist picker easier to scroll.
