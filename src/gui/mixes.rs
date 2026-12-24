@@ -136,7 +136,9 @@ impl Draft {
                             self.genre = Some(genre.clone());
                         }
                     }
-                });
+                })
+                .response
+                .accessible_name("Genre");
             let start = ui.label("From year");
             ui.add(
                 egui::TextEdit::singleline(&mut self.start)
@@ -159,7 +161,9 @@ impl Draft {
                 for rating in 0..=5 {
                     ui.selectable_value(&mut self.minimum_rating, rating, rating_label(rating));
                 }
-            });
+            })
+            .response
+            .accessible_name("Album rating");
         ui.add_space(8.0);
         let result = self.mix(existing);
         let button = ui.add_enabled(result.is_ok(), egui::Button::new("Save mix"));

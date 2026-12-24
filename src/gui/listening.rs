@@ -1,8 +1,8 @@
 //! Local listening state, bound to the verified iBroadcast account.
 use std::{
-    fs::File,
-    io::BufReader,
-    path::PathBuf,
+    fs::{self, File},
+    io::{self, Read},
+    path::{Path, PathBuf},
     sync::mpsc,
     thread,
     time::{Instant, SystemTime},
@@ -33,16 +33,30 @@ pub struct Listening {
 
 impl Listening {
     pub fn load(owner: &str) -> Self {
-        let Some(file) = path(owner).and_then(|path| File::open(path).ok()) else {
-            return Self::default();
+        path(owner).map_or_else(Self::default, |path| Self::read(&path))
+    }
+
+    fn read(path: &Path) -> Self {
+        const MAX_BYTES: u64 = 1_048_576;
+        let read = || -> io::Result<Self> {
+            let mut bytes = Vec::new();
+            File::open(path)?
+                .take(MAX_BYTES + 1)
+                .read_to_end(&mut bytes)?;
+            if bytes.len() as u64 > MAX_BYTES {
+                return Err(io::Error::other("Listening file is too large"));
+            }
+            Ok(serde_json::from_slice(&bytes)?)
         };
-        if !file
-            .metadata()
-            .is_ok_and(|metadata| metadata.len() <= 1_048_576)
-        {
-            return Self::default();
-        }
-        let mut data: Self = serde_json::from_reader(BufReader::new(file)).unwrap_or_default();
+        let mut data = read().unwrap_or_else(|error| {
+            if error.kind() != io::ErrorKind::NotFound {
+                // The next save replaces this file. Another version of the app
+                // may still read these favourites and mixes, so keep them.
+                let _ = fs::rename(path, path.with_extension("unreadable.json"));
+                eprintln!("Listening data could not be read and was set aside: {error}");
+            }
+            Self::default()
+        });
         data.recent.truncate(HISTORY_LIMIT);
         data.artists.truncate(10_000);
         data.albums.truncate(10_000);
@@ -196,6 +210,31 @@ impl Drop for Writer {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn unreadable_listening_data_is_set_aside_instead_of_overwritten() {
+        let folder = std::env::temp_dir().join(format!(
+            "tagcast-listening-{}-{}",
+            std::process::id(),
+            fastrand::u64(..)
+        ));
+        fs::create_dir(&folder).unwrap();
+        let file = folder.join("listening-1.json");
+        assert!(Listening::read(&file).tracks.is_empty());
+        assert_eq!(fs::read_dir(&folder).unwrap().count(), 0);
+
+        fs::write(&file, r#"{"tracks":[4,2]}"#).unwrap();
+        assert_eq!(Listening::read(&file).tracks, [4, 2]);
+        assert!(file.exists());
+
+        let newer = r#"{"tracks":[4,2],"mixes":"another format"}"#;
+        fs::write(&file, newer).unwrap();
+        assert!(Listening::read(&file).tracks.is_empty());
+        assert!(!file.exists());
+        let kept = fs::read_to_string(folder.join("listening-1.unreadable.json"));
+        fs::remove_dir_all(&folder).unwrap();
+        assert_eq!(kept.unwrap(), newer);
+    }
 
     #[test]
     fn reporting_counts_audio_across_output_changes_once_per_play() {

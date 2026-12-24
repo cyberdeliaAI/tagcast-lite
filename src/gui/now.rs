@@ -160,7 +160,7 @@ impl NowState {
         }
         self.lyrics = Some(match result {
             Ok(lyrics) => LyricsStatus::Ready(Arc::new(lyrics)),
-            Err(failure) => LyricsStatus::Failed(failure.to_string()),
+            Err(failure) => LyricsStatus::Failed(lyrics_failure(&failure)),
         });
     }
 }
@@ -1214,11 +1214,20 @@ fn now_header(ui: &mut Ui, timer: Option<SleepChoice>, radio: bool, actions: &mu
     ui.add_space(12.0);
 }
 
+/// `Failure` words its messages for iBroadcast. Lyrics come from elsewhere.
+fn lyrics_failure(failure: &Failure) -> String {
+    match failure {
+        Failure::Network => "Could not reach LRCLIB".to_owned(),
+        Failure::Security => "Could not verify the secure connection to LRCLIB".to_owned(),
+        Failure::Http(status) => format!("LRCLIB returned HTTP {status}"),
+        other => other.to_string(),
+    }
+}
+
 fn now_controls(ui: &mut Ui, timer: Option<SleepChoice>, radio: bool, actions: &mut Vec<Action>) {
     if let Some(current) = timer {
-        let mut choice = current;
         egui::ComboBox::from_id_salt("sleep-timer")
-            .selected_text(format!("Sleep timer · {}", choice.label()))
+            .selected_text(format!("Sleep timer · {}", current.label()))
             .show_ui(ui, |ui| {
                 for option in [
                     SleepChoice::Off,
@@ -1227,12 +1236,15 @@ fn now_controls(ui: &mut Ui, timer: Option<SleepChoice>, radio: bool, actions: &
                     SleepChoice::Minutes(60),
                     SleepChoice::Album,
                 ] {
-                    ui.selectable_value(&mut choice, option, option.label());
+                    // Choosing the same time again starts it over.
+                    let label = ui.selectable_label(option == current, option.label());
+                    if label.clicked() {
+                        actions.push(Action::SetSleepTimer(option));
+                    }
                 }
-            });
-        if choice != current {
-            actions.push(Action::SetSleepTimer(choice));
-        }
+            })
+            .response
+            .accessible_name("Sleep timer");
     }
     if radio && theme::pill(ui, None, "Turn off radio", false).clicked() {
         actions.push(Action::StopArtistRadio);

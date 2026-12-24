@@ -200,6 +200,38 @@ mod history_tests {
     }
 
     #[test]
+    fn a_library_refresh_keeps_pages_that_still_lead_somewhere() {
+        let catalog = |album: &str, playlists: &[u64]| {
+            let playlists: serde_json::Map<_, _> = playlists
+                .iter()
+                .map(|id| {
+                    let row = serde_json::json!({"name": format!("List {id}"), "tracks": [101]});
+                    (id.to_string(), row)
+                })
+                .collect();
+            let library = serde_json::json!({"library": {
+                "artists": {"1": {"name": "An Artist"}},
+                "albums": {album: {"name": "Album", "artist_id": 1, "tracks": [101]}},
+                "tracks": {"101": {"title": "One", "artist_id": 1, "album_id": album,
+                                   "track": 1, "file": "/128/a/101"}},
+                "playlists": playlists,
+            }});
+            Catalog::new(tagcast_player::account::Library::parse(&library).unwrap())
+        };
+        let (old, new) = (catalog("10", &[7, 8]), catalog("20", &[6, 8]));
+        let at = |catalog: &Catalog, id| Page::Playlist(catalog.playlist_index(id).unwrap());
+        let refreshed = |page: Page| refreshed_page(&page, Some(&old), &new, &[]);
+
+        assert_eq!(refreshed(at(&old, 8)), Some(at(&new, 8)));
+        assert_eq!(refreshed(at(&old, 7)), None, "the playlist was removed");
+        assert_eq!(refreshed(Page::Songs), Some(Page::Songs));
+        let album = Page::Album(old.albums[0].id);
+        assert_eq!(refreshed_page(&album, Some(&old), &old, &[]), Some(album));
+        assert_eq!(refreshed(Page::Mix("Gone".into())), None);
+        assert_eq!(refreshed_page(&at(&old, 8), None, &new, &[]), None);
+    }
+
+    #[test]
     fn history_keeps_the_latest_pages() {
         let mut history = Vec::new();
         for id in 0..70 {
@@ -462,12 +494,48 @@ pub enum Page {
     Collection(Collection),
 }
 
+#[derive(Clone)]
 struct Visit {
     page: Page,
     now_open: bool,
     selected: Option<u64>,
     search: Option<(String, views::SearchTab, usize)>,
     album_sort: Option<(AlbumSort, bool)>,
+}
+
+/// Where `page` leads in a refreshed library, or `None` when what it showed is
+/// gone. `old` is the library it replaces, if that has the same owner.
+fn refreshed_page(
+    page: &Page,
+    old: Option<&Catalog>,
+    new: &Catalog,
+    mixes: &[mixes::Mix],
+) -> Option<Page> {
+    let kept = match page {
+        Page::NewMix => old.is_some(),
+        Page::Mix(name) => old.is_some() && mixes.iter().any(|mix| &mix.name == name),
+        Page::Album(id) => new.album_index.contains_key(id),
+        Page::Artist(role, key) => new.artist_by_key(key, *role).is_some(),
+        Page::Background(subject) => {
+            old.is_some()
+                && match subject {
+                    discovery::Subject::Artist(name) => [ArtistRole::Album, ArtistRole::Track]
+                        .into_iter()
+                        .any(|role| new.artist_by_name(name, role).is_some()),
+                    discovery::Subject::Album(artist, title) => new
+                        .albums
+                        .iter()
+                        .any(|a| a.name == *title && a.artist == *artist),
+                }
+        }
+        // Another playlist may have taken this place in the list.
+        Page::Playlist(index) => {
+            let playlist = old?.library.playlists.get(*index)?;
+            return new.playlist_index(playlist.id).map(Page::Playlist);
+        }
+        _ => true,
+    };
+    kept.then(|| page.clone())
 }
 
 /// Adds a page to the Back or Forward history, which keep the latest 64.
@@ -989,6 +1057,8 @@ impl App {
         self.play_reporter.cancel();
         self.play_reporter.new_play();
         self.now.close_lyrics_focus(&self.ctx);
+        self.now = now::NowState::new();
+        self.now_open = false;
         self.playlists.reset();
         self.flush_listening();
         self.listening_owner.clear();
@@ -1130,12 +1200,16 @@ impl App {
     }
 
     fn library_ready(&mut self, catalog: Catalog) {
-        self.radio = None;
-        if self
+        let same_owner = self
             .catalog
             .as_ref()
-            .is_some_and(|old| old.library.owner != catalog.library.owner)
-        {
+            .is_some_and(|old| old.library.owner == catalog.library.owner);
+        if same_owner {
+            self.radio = self
+                .radio
+                .take()
+                .and_then(|radio| radio.keep(|id| catalog.track_index(id).is_some()));
+        } else if self.catalog.is_some() {
             self.playlists.reset();
             self.flush_listening();
             self.art.clear();
@@ -1170,44 +1244,28 @@ impl App {
                 self.settings.shuffle = self.queue.shuffled();
             }
         }
-        let valid = match &self.page {
-            Page::NewMix => !new_owner,
-            Page::Mix(name) => {
-                !new_owner && self.listening.mixes.iter().any(|mix| &mix.name == name)
-            }
-            Page::Album(id) => catalog.album_index.contains_key(id),
-            Page::Artist(role, key) => catalog.artist_by_key(key, *role).is_some(),
-            Page::Background(subject) => {
-                self.catalog
-                    .as_ref()
-                    .is_some_and(|old| old.library.owner == catalog.library.owner)
-                    && match subject {
-                        discovery::Subject::Artist(name) => [ArtistRole::Album, ArtistRole::Track]
-                            .into_iter()
-                            .any(|role| catalog.artist_by_name(name, role).is_some()),
-                        discovery::Subject::Album(artist, title) => catalog
-                            .albums
-                            .iter()
-                            .any(|a| a.name == *title && a.artist == *artist),
-                    }
-            }
-            Page::Playlist(index) => self
-                .catalog
-                .as_ref()
-                .and_then(|old| old.library.playlists.get(*index))
-                .zip(catalog.library.playlists.get(*index))
-                .is_some_and(|(old, new)| old.id == new.id),
-            _ => true,
-        };
-        if !valid {
-            self.page = if matches!(self.page, Page::Playlist(_)) {
-                Page::Playlists
-            } else {
-                Page::Home
-            };
-        }
-        self.history.clear();
-        self.forward.clear();
+        let old = self.catalog.as_ref().filter(|_| same_owner);
+        let refreshed = |page: &Page| refreshed_page(page, old, &catalog, &self.listening.mixes);
+        let page = refreshed(&self.page).unwrap_or(match self.page {
+            Page::Playlist(_) => Page::Playlists,
+            _ => Page::Home,
+        });
+        // A refresh also follows every playlist edit, so Back must survive it.
+        let [history, forward] = [&self.history, &self.forward].map(|visits| {
+            visits
+                .iter()
+                .filter(|_| same_owner)
+                .filter_map(|visit| {
+                    Some(Visit {
+                        page: refreshed(&visit.page)?,
+                        ..visit.clone()
+                    })
+                })
+                .collect()
+        });
+        self.page = page;
+        self.history = history;
+        self.forward = forward;
         self.search = None;
         self.collection_rows = None;
         self.mix_rows = None;
@@ -1535,7 +1593,14 @@ impl App {
             self.mark_listening();
         }
         match action {
-            Action::ToggleMiniPlayer => self.mini.toggle(&self.ctx),
+            // Dialogs do not fit in the mini player, and an open one would keep
+            // its keyboard shortcuts from working.
+            Action::ToggleMiniPlayer if self.mini.active() => self.mini.toggle(&self.ctx),
+            Action::ToggleMiniPlayer if self.playlists.is_open() => {}
+            Action::ToggleMiniPlayer => {
+                self.settings_window.open = false;
+                self.mini.toggle(&self.ctx);
+            }
             Action::ToggleMiniOnTop => {
                 let on_top = !self.mini.on_top;
                 self.mini.set_on_top(&self.ctx, on_top);

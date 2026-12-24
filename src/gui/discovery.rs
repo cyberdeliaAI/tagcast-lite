@@ -433,7 +433,7 @@ fn background(stop: &CancellationToken, subject: &Subject) -> Lookup<Option<Note
             note: note.clone(),
             remaster_checked: fallback.is_some(),
         });
-        let excess = entries.len().saturating_sub(64);
+        let excess = entries.len().saturating_sub(256);
         entries.drain(..excess);
         let _ = write_private(&path, |f| {
             serde_json::to_writer(f, &entries).map_err(std::io::Error::other)
@@ -577,12 +577,14 @@ impl Panel {
                     } else {
                         "Shared genres"
                     });
-                    let refresh = ui
-                        .add_enabled(
-                            self.similar_job.is_none(),
-                            egui::Button::new("Refresh suggestions").frame(false),
-                        )
-                        .clicked();
+                    // Shared genres come from the library and stay the same.
+                    let refresh = lastfm
+                        && ui
+                            .add_enabled(
+                                self.similar_job.is_none(),
+                                egui::Button::new("Refresh suggestions").frame(false),
+                            )
+                            .clicked();
                     if !refresh
                         && let Some(rows) = loaded.filter(|rows| !rows.is_empty())
                         && artist
@@ -601,11 +603,7 @@ impl Panel {
                 })
                 .inner;
             if refresh {
-                if lastfm {
-                    self.start_similar(ui.ctx(), &artist.name);
-                } else {
-                    self.local = catalog.local_discovery(key, role);
-                }
+                self.start_similar(ui.ctx(), &artist.name);
             }
             ui.add_space(6.0);
             let rows = if lastfm {

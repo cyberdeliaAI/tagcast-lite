@@ -24,6 +24,15 @@ impl Radio {
         })
     }
 
+    /// The same mix without the tracks that left the library, if enough remains.
+    pub fn keep(mut self, in_library: impl Fn(u64) -> bool) -> Option<Self> {
+        for pool in self.albums.iter_mut().chain(&mut self.remaining) {
+            pool.retain(|track| in_library(track.id));
+        }
+        self.albums.retain(|album| !album.is_empty());
+        (self.albums.len() > 1).then_some(self)
+    }
+
     pub fn batch(&mut self) -> Vec<Arc<Track>> {
         if self.remaining.iter().all(Vec::is_empty) {
             self.remaining.clone_from(&self.albums);

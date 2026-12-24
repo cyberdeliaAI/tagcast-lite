@@ -23,7 +23,11 @@ pub struct Queue {
     next_uid: u64,
 }
 
+/// The most entries that are saved. A longer queue keeps the part around the
+/// current entry.
 const SAVED_LIMIT: usize = 10_000;
+/// Played entries kept before the current one when the queue is too long.
+const SAVED_HISTORY: usize = 100;
 
 #[derive(Clone, Serialize, Deserialize)]
 pub struct SavedQueue {
@@ -65,22 +69,26 @@ impl Queue {
     }
 
     pub fn saved(&self) -> Option<SavedQueue> {
-        if self.items.is_empty() || self.items.len() > SAVED_LIMIT {
+        if self.items.is_empty() {
             return None;
         }
-        let index: HashMap<_, _> = self
-            .items
+        let start = self
+            .current
+            .unwrap_or(0)
+            .saturating_sub(SAVED_HISTORY)
+            .min(self.items.len().saturating_sub(SAVED_LIMIT));
+        let items = &self.items[start..self.items.len().min(start + SAVED_LIMIT)];
+        let index: HashMap<_, _> = items
             .iter()
             .enumerate()
             .map(|(i, row)| (row.uid, i))
             .collect();
         Some(SavedQueue {
-            entries: self
-                .items
+            entries: items
                 .iter()
                 .map(|row| (row.track.id, row.up_next))
                 .collect(),
-            current: self.current,
+            current: self.current.map(|current| current - start),
             original: self.original.as_ref().map(|rows| {
                 rows.iter()
                     .filter_map(|id| index.get(id).copied())
@@ -281,7 +289,20 @@ impl Queue {
             .enumerate()
             .map(|(i, uid)| (uid, i))
             .collect();
-        rest.sort_by_key(|e| rank.get(&e.uid).copied().unwrap_or(usize::MAX));
+        // A Play next pick that is playing, or that was jumped past, has no
+        // place in the original order. It stays behind the track it followed.
+        let mut place = (0, 0);
+        let places: HashMap<_, _> = rest
+            .iter()
+            .enumerate()
+            .map(|(i, e)| {
+                place = rank
+                    .get(&e.uid)
+                    .map_or((place.0, i + 1), |rank| (rank + 1, 0));
+                (e.uid, place)
+            })
+            .collect();
+        rest.sort_by_key(|e| places[&e.uid]);
         self.items = rest;
         self.current = current_uid.and_then(|uid| self.items.iter().position(|e| e.uid == uid));
         let at = self.current.map_or(0, |c| c + 1);
@@ -376,6 +397,22 @@ mod tests {
     }
 
     #[test]
+    fn radio_goes_on_after_a_library_refresh_without_the_removed_tracks() {
+        use super::super::radio::Radio;
+
+        let pools = || vec![tracks(&[1, 2]), tracks(&[3, 4]), tracks(&[5])];
+        let mut radio = Radio::new(pools()).unwrap();
+        radio.batch();
+        let mut radio = radio.keep(|id| id != 5 && id != 2).unwrap();
+        for _ in 0..5 {
+            let mut ids: Vec<_> = radio.batch().iter().map(|track| track.id).collect();
+            ids.sort_unstable();
+            assert_eq!(ids, [1, 3, 4]);
+        }
+        assert!(Radio::new(pools()).unwrap().keep(|id| id < 3).is_none());
+    }
+
+    #[test]
     fn radio_history_trim_keeps_the_current_entry_and_original_order() {
         let mut queue = Queue::default();
         let all: Vec<_> = (1..=140).collect();
@@ -420,6 +457,43 @@ mod tests {
         expected.extend(6..=40);
         assert_eq!(ids(&queue), expected);
         assert_eq!(queue.current, Some(4));
+    }
+
+    #[test]
+    fn turning_shuffle_off_during_a_play_next_pick_continues_the_original_order() {
+        let mut queue = Queue::default();
+        queue.replace(tracks(&(1..=40).collect::<Vec<_>>()), Some(4), false);
+        queue.set_shuffle(true);
+        queue.add(tracks(&[98, 99]), true);
+        queue.advance(false);
+        assert_eq!(queue.current_entry().unwrap().track.id, 98);
+        queue.set_shuffle(false);
+        let mut expected: Vec<u64> = (1..=5).collect();
+        expected.extend([98, 99]);
+        expected.extend(6..=40);
+        assert_eq!(ids(&queue), expected);
+        assert_eq!(queue.current, Some(5));
+    }
+
+    #[test]
+    fn a_very_long_queue_saves_the_part_around_the_current_track() {
+        let all: Vec<u64> = (1..=SAVED_LIMIT as u64 + 5_000).collect();
+        for (start, shuffle) in [(0, false), (7_000, false), (14_999, false), (7_000, true)] {
+            let mut source = Queue::default();
+            source.replace(tracks(&all), Some(start), false);
+            source.set_shuffle(shuffle);
+            let mut target = Queue::default();
+            target.restore(source.saved().unwrap(), |id| Some(tracks(&[id]).remove(0)));
+            assert_eq!(target.len(), SAVED_LIMIT);
+            assert_eq!(target.current_entry().unwrap().track.id, start as u64 + 1);
+            assert_eq!(
+                target.next_entry().map(|entry| entry.track.id),
+                source.next_entry().map(|entry| entry.track.id)
+            );
+            target.set_shuffle(false);
+            assert!(ids(&target).is_sorted());
+            assert_eq!(target.current_entry().unwrap().track.id, start as u64 + 1);
+        }
     }
 
     #[test]

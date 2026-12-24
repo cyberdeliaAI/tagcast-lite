@@ -171,7 +171,9 @@ locally saved favourites, queue and listening history.
   Hover a song for its play
   button, a star for Favourites and ⋯ for Play next, Add to queue, Go to album
   and Go to artist; right-click gives the same menu. Edition notes such as
-  "(2010 Remaster)" are dimmed. Click a column header in Songs to sort, drag the
+  "(2010 Remaster)" are dimmed. On the song that is playing, the button pauses and
+  resumes. With the keyboard, Tab moves between songs, Enter plays the focused song
+  and ⋯ opens its menu. Click a column header in Songs to sort, drag the
   edge between two columns to resize them, and choose **⋯** or right-click the header
   to show or hide Artist, Album, Year and Date Added. Songs hides Year and then Date
   Added as the table narrows, and restores them as space allows. Pin Date Added in the
@@ -180,17 +182,20 @@ locally saved favourites, queue and listening history.
 - **Play and Shuffle** on an album, artist or playlist page replace the queue.
   The ⋯ button next to them adds everything to the queue instead.
 - **Now-playing bar:** shuffle, previous, play/pause, next and repeat (off,
-  all, one). Click or drag the position bar to seek. Click the title or artist
+  all, one). Click or drag the position bar to seek, or focus it or the volume bar
+  and use the arrow keys. Click the title or artist
   to open the album or artist. The star adds the song to Favourites on this
   computer; songs that are favourites in iBroadcast show a filled star. The
   format pill shows what is playing, such as FLAC 16/44.1, and opens the
-  streaming quality menu. System media controls receive track details and the
+  streaming quality menu. It shortens to the format or bitrate in a smaller window
+  and gives way in a very narrow one. System media controls receive track details and the
   playback clock.
 - **Up next:** the queue button (⌘U) opens a panel with the song playing and the
   songs after it. Drag a song to move it, hover it to remove it, or choose
   **Clear**. On a narrow window the panel covers the page; Esc closes it.
   **Open full queue** shows the whole queue, including what already played.
-- **Listening:** the queue is restored per account and waits for Play. The
+- **Listening:** the queue is restored per account and waits for Play. Of a queue
+  longer than 10,000 songs, Lite saves the part around the current song. The
   player records tracks locally after ten seconds of output. Mark local album
   favourites on the album page and local song favourites in the player bar.
 - **Toolbar:** Back sits at the top of the page, level with the window buttons
@@ -325,8 +330,10 @@ A complete non-range stream is seekable from a bounded in-memory copy. If the
 stream is still incomplete or exceeds the copy budget, the player stays where it
 is and shows that the position is not yet available. Premium HLS supports the
 iBroadcast MPEG-TS/AAC path and falls back to the direct stream of the same
-bitrate when the segmented route fails. A temporary network interruption gets
-one automatic recovery for the current track. Original may switch to 128 kbps
+bitrate when the segmented route fails. After a temporary network interruption
+Lite tries to restore the current track up to five times, waiting longer each
+time, for about 15 seconds in total. Ten seconds of playback restores the full
+number of attempts. Original may switch to 128 kbps
 when the source or decoder rejects that format. The now-playing bar shows the
 stream in use and any switch.
 

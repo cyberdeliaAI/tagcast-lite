@@ -126,6 +126,40 @@ impl Http {
     }
 }
 
+enum DeviceAnswer {
+    Granted(Value),
+    Pending,
+    SlowDown,
+}
+
+/// What the token endpoint says while the user confirms the device code.
+/// A server error may have any body, so its status decides.
+fn device_answer(status: u16, body: Result<Value>) -> Result<DeviceAnswer> {
+    if status == 429 || status >= 500 {
+        return Ok(DeviceAnswer::SlowDown);
+    }
+    let body = body?;
+    if (200..300).contains(&status) {
+        return Ok(DeviceAnswer::Granted(body));
+    }
+    Err(Failure::Invalid(match body["error"].as_str() {
+        Some("authorization_pending") => return Ok(DeviceAnswer::Pending),
+        Some("slow_down") => return Ok(DeviceAnswer::SlowDown),
+        Some("access_denied") => "iBroadcast sign-in was declined",
+        Some("expired_token") => "The device code expired. Start sign-in again",
+        _ => "Could not complete the device-code sign-in",
+    }))
+}
+
+/// Only an OAuth refusal ends the session. A server error, often with an HTML
+/// body, says nothing about the token.
+fn renewal_failure(status: u16, body: Result<Value>) -> Failure {
+    match body.unwrap_or_default()["error"].as_str() {
+        Some("invalid_grant" | "invalid_client" | "unauthorized_client") => Failure::Auth,
+        _ => Failure::Http(status),
+    }
+}
+
 pub fn http_error(error: reqwest::Error) -> Failure {
     // reqwest may include the signed URL in its Display implementation.
     let mut cause = error.source();
@@ -401,41 +435,35 @@ impl Account {
                 tokio::time::sleep(interval).await;
                 Ok(())
             })?;
-            let response = http.send(
-                stop,
-                http.client.post(format!("{OAUTH}/token")).form(&[
-                    ("grant_type", "device_code"),
-                    ("client_id", client_id),
-                    ("device_code", code.device_code.as_str()),
-                ]),
-            )?;
-            let ok = response.status().is_success();
-            let value: Value = http.object(stop, response, 16_384)?;
-            if ok {
-                return grant(
-                    serde_json::from_value(value).map_err(|_| Failure::Auth)?,
-                    None,
-                    scopes
-                        .split_whitespace()
-                        .any(|scope| scope == playlist_edit::WRITE_SCOPE),
-                );
-            }
-            match value["error"].as_str() {
-                Some("authorization_pending") => {}
-                Some("slow_down") => interval += Duration::from_secs(5),
-                Some("access_denied") => {
-                    return Err(Failure::Invalid("iBroadcast sign-in was declined"));
+            let answer = http
+                .send(
+                    stop,
+                    http.client.post(format!("{OAUTH}/token")).form(&[
+                        ("grant_type", "device_code"),
+                        ("client_id", client_id),
+                        ("device_code", code.device_code.as_str()),
+                    ]),
+                )
+                .and_then(|response| {
+                    let status = response.status().as_u16();
+                    device_answer(status, http.object(stop, response, 16_384))
+                });
+            match answer {
+                Ok(DeviceAnswer::Granted(value)) => {
+                    return grant(
+                        serde_json::from_value(value).map_err(|_| Failure::Auth)?,
+                        None,
+                        scopes
+                            .split_whitespace()
+                            .any(|scope| scope == playlist_edit::WRITE_SCOPE),
+                    );
                 }
-                Some("expired_token") => {
-                    return Err(Failure::Invalid(
-                        "The device code expired. Start sign-in again",
-                    ));
-                }
-                _ => {
-                    return Err(Failure::Invalid(
-                        "Could not complete the device-code sign-in",
-                    ));
-                }
+                Ok(DeviceAnswer::Pending) => {}
+                Ok(DeviceAnswer::SlowDown) => interval += Duration::from_secs(5),
+                // The code stays valid, so a short interruption while the user
+                // is in the browser must not end the sign-in.
+                Err(failure) if failure.temporary() => interval += Duration::from_secs(5),
+                Err(failure) => return Err(failure),
             }
         }
         Err(Failure::Invalid(
@@ -468,17 +496,11 @@ impl Account {
             ]),
         )?;
         let status = response.status().as_u16();
-        let data: Value = self.http.object(&renewal, response, 16_384)?;
+        let data = self.http.object(&renewal, response, 16_384);
         if status != 200 {
-            return if matches!(
-                data["error"].as_str(),
-                Some("invalid_grant" | "invalid_client" | "unauthorized_client")
-            ) {
-                Err(Failure::Auth)
-            } else {
-                Err(Failure::Http(status))
-            };
+            return Err(renewal_failure(status, data));
         }
+        let data: Value = data?;
         let mut next = grant(
             serde_json::from_value(data).map_err(|_| Failure::Auth)?,
             Some(&current),
@@ -1508,6 +1530,31 @@ fn artist_portraits(artists: &Value) -> std::collections::BTreeMap<String, u64> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_server_error_during_sign_in_or_renewal_keeps_the_session_usable() {
+        let html = || Err(Failure::Invalid("iBroadcast returned unreadable data"));
+        for status in [429, 500, 502, 503] {
+            assert!(matches!(
+                device_answer(status, html()),
+                Ok(DeviceAnswer::SlowDown)
+            ));
+        }
+        assert_eq!(renewal_failure(502, html()), Failure::Http(502));
+        assert!(renewal_failure(503, html()).temporary());
+
+        let error = |code: &str| Ok(json!({"error": code}));
+        assert!(matches!(
+            device_answer(400, error("authorization_pending")),
+            Ok(DeviceAnswer::Pending)
+        ));
+        assert!(matches!(
+            device_answer(400, error("access_denied")),
+            Err(Failure::Invalid("iBroadcast sign-in was declined"))
+        ));
+        assert!(device_answer(200, html()).is_err());
+        assert_eq!(renewal_failure(400, error("invalid_grant")), Failure::Auth);
+    }
 
     #[test]
     fn play_report_uses_native_history_with_utc_dates_and_one_count() {
