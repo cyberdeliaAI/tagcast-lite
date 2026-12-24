@@ -12,7 +12,7 @@ The three most important problems, now fixed:
 2. The Pause icon on the playing song in a list restarted the song and replaced the queue.
 3. The audio callback played a block of silence whenever it met another thread at the player state.
 
-The most important thing left for you to decide is what should happen when two copies of Lite run at once.
+The first two recommendations, a security update and protection against two copies running at once, have been carried out since.
 
 ## What I fixed
 
@@ -60,12 +60,12 @@ Severity is the effect on a listener. "Proven" means that a new test or check fa
 
 ## What I recommend next
 
-Ordered by priority. Only the first has been done.
+Ordered by priority. Only the first two have been done.
 
 | # | Recommendation | Impact | Effort |
 | --- | --- | --- | --- |
 | 1 | **Done: merge [pull request 23](https://github.com/cyberdeliaAI/tagcast-lite/pull/23).** It fixes three RustSec advisories in `serde_json`, pins GitHub Actions and adds a weekly scan. | High | Small |
-| 2 | **Decide what a second running copy does.** Two copies share one sign-in and one listening file. Each can invalidate the other's refresh token and overwrite its favourites. Simplest: a second start shows the first window. | High | Medium |
+| 2 | **Done: run one copy at a time.** Two copies shared one sign-in and one listening file. In a test, the second one to save wiped the other's new favourite, and with a server that replaces refresh tokens it lost its sign-in. A second start now shows the open window. | High | Medium |
 | 3 | **Do not reload the whole library after a playlist change.** Lite fetches and reads everything again, and the next addition waits for it. The saved copy of a large library can exceed 100 MB. Lite already receives confirmation and could update its own copy. | High for large libraries | Medium |
 | 4 | **Select several songs at once** for playlists and the queue. This is the unfinished half of issue 27. | High | Medium |
 | 5 | **Skip a song that cannot be played**, with a message and a stop after about three in a row. Now one broken file stops the evening. This changes behaviour, so it is your call. | Medium | Small |

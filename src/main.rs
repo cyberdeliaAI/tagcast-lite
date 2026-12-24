@@ -1,10 +1,14 @@
 #![cfg_attr(all(windows, not(test)), windows_subsystem = "windows")]
 
 mod gui;
+mod instance;
 
 use std::{error::Error, process::ExitCode};
 
-use tagcast_player::{APP_NAME, account::logout};
+use tagcast_player::{
+    APP_NAME,
+    account::{data_dir, logout},
+};
 
 fn main() -> ExitCode {
     #[cfg(windows)]
@@ -59,6 +63,14 @@ fn run() -> Result<(), Box<dyn Error>> {
         return Err("Invalid client ID".into());
     }
     if forget {
+        // An open window would store its sign-in again.
+        let lock = data_dir().map(|folder| instance::lock(&folder));
+        if let Some(Ok(None)) = lock {
+            return Err(format!(
+                "{APP_NAME} is open. Close it first, or sign out in Settings, Account"
+            )
+            .into());
+        }
         logout(client_id)?;
         println!("Cleared this player's local sign-in and library snapshot.");
         return Ok(());
