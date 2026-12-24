@@ -315,7 +315,14 @@ minimized.
 
 `--client-id ID` (or `IBROADCAST_CLIENT_ID`) selects a custom public OAuth
 client. `--logout` removes the player's stored sign-in and library snapshot for
-that client. In the app, choose **Settings → Account → Sign out** and confirm.
+that client. Close Lite before you use it. In the app, choose
+**Settings → Account → Sign out** and confirm.
+
+One copy of Lite runs at a time for each computer user, because two would overwrite
+each other's favourites and sign-in. Starting Lite again, also with another client ID,
+brings the open window to the front. On Linux with Wayland, the window asks for
+attention instead.
+
 The full Tagcast app uses separate credentials and settings.
 
 ## Playback

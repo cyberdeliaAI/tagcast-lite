@@ -820,16 +820,20 @@ fn cache_path(client: &str) -> Option<PathBuf> {
     private_file(client, "library")
 }
 
+pub fn create_private_dir(folder: &std::path::Path) -> std::io::Result<()> {
+    let mut builder = fs::DirBuilder::new();
+    builder.recursive(true);
+    #[cfg(unix)]
+    builder.mode(0o700);
+    builder.create(folder)
+}
+
 fn stage_private(
     path: &std::path::Path,
     write: impl FnOnce(&mut File) -> std::io::Result<()>,
 ) -> std::io::Result<tempfile::NamedTempFile> {
     let folder = path.parent().unwrap();
-    let mut builder = fs::DirBuilder::new();
-    builder.recursive(true);
-    #[cfg(unix)]
-    builder.mode(0o700);
-    builder.create(folder)?;
+    create_private_dir(folder)?;
     let mut temp = tempfile::NamedTempFile::new_in(folder)?;
     #[cfg(unix)]
     temp.as_file()

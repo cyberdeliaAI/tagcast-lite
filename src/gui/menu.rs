@@ -236,6 +236,13 @@ unsafe extern "C-unwind" fn dock_menu(
     })
 }
 
+/// Shows the app again after Hide and makes it the active one.
+pub(super) fn unhide_app() {
+    if let Some(main) = MainThreadMarker::new() {
+        NSApplication::sharedApplication(main).unhide(None);
+    }
+}
+
 /// muda makes menu bars and context menus but not the Dock's, and the
 /// application delegate that AppKit asks for one is winit's. Gives its class
 /// the method. `false` when there is no delegate or it has its own Dock menu.

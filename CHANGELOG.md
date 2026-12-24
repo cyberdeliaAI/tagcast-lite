@@ -21,6 +21,7 @@ Playback that recovers from longer interruptions, and song lists that work the w
 - Artist radio, Back, Forward and an open playlist survive a library update, such as after adding a song to a playlist.
 - The format pill stays visible for HLS and Original MP3 streams, and in smaller windows.
 - Right-clicking a column name in Songs opens the column menu, and double-clicking a column edge resets its width.
+- Starting Lite while it is already open brings its window to the front. Two copies could overwrite each other's favourites, mixes and history, and one could lose its sign-in. For the same reason, `--logout` asks you to close Lite first.
 - If saved favourites, mixes and history cannot be read, Lite keeps the file under another name instead of overwriting it.
 - Opening the mini player closes Settings, so its keyboard shortcuts work.
 - Choosing the same sleep timer again restarts it, the speaker button restores sound after dragging the volume to zero, and LRCLIB problems are no longer reported as iBroadcast problems.

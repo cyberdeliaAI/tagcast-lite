@@ -45,6 +45,8 @@ use tagcast_player::{
     transport::{MediaRequest, Quality},
 };
 
+use crate::instance::{self, Running, ShowRequest, Start};
+
 use self::{
     artwork::Artwork,
     catalog::{
@@ -337,14 +339,28 @@ pub fn run(options: Options) -> std::result::Result<(), Box<dyn Error>> {
         persistence_path,
         ..Default::default()
     };
+    #[cfg(debug_assertions)]
+    let shared = fixture_preferences.is_none();
+    #[cfg(not(debug_assertions))]
+    let shared = true;
+    let mut running = match data_dir().filter(|_| shared) {
+        Some(folder) => match instance::start(&folder, Duration::from_secs(10)) {
+            Start::Only(running) => running,
+            Start::Shown => return Ok(()),
+            Start::NoAnswer => return no_answer(),
+        },
+        None => Running::default(),
+    };
     let restart = Arc::new(AtomicBool::new(false));
     let requested = Arc::clone(&restart);
     let executable = std::env::current_exe();
     eframe::run_native(
         APP_NAME,
         native,
-        Box::new(move |cc| Ok(Box::new(App::new(cc, options, requested)))),
+        Box::new(|cc| Ok(Box::new(App::new(cc, options, requested, &mut running)))),
     )?;
+    // The restarted app must find the lock free.
+    drop(running);
     if restart.load(Ordering::Acquire) {
         let mut command = std::process::Command::new(executable?);
         command
@@ -355,6 +371,34 @@ pub fn run(options: Options) -> std::result::Result<(), Box<dyn Error>> {
             )
             .spawn()?;
     }
+    Ok(())
+}
+
+/// Without this, starting Lite would seem to do nothing.
+fn no_answer() -> std::result::Result<(), Box<dyn Error>> {
+    // This window has no preferences of its own to keep.
+    let unsaved = tempfile::NamedTempFile::new()?;
+    let native = eframe::NativeOptions {
+        persistence_path: Some(unsaved.path().to_owned()),
+        viewport: egui::ViewportBuilder::default()
+            .with_title(APP_NAME)
+            .with_app_id(APP_ID)
+            .with_inner_size([420.0, 130.0])
+            .with_resizable(false)
+            .with_icon(window_icon()),
+        ..Default::default()
+    };
+    eframe::run_ui_native(APP_NAME, native, |ui, _| {
+        egui::CentralPanel::default().show(ui, |ui| {
+            ui.add_space(8.0);
+            ui.heading("Tagcast Lite is already running");
+            ui.label("It does not respond. Quit it or restart the computer, then try again.");
+            ui.add_space(8.0);
+            if ui.button("Close").clicked() {
+                ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
+            }
+        });
+    })?;
     Ok(())
 }
 
@@ -727,6 +771,10 @@ enum Stage {
 pub struct App {
     updates: updates::Updates,
     restart: Arc<AtomicBool>,
+    /// Lite was started again and this window should appear.
+    show_requests: Receiver<ShowRequest>,
+    /// Until when the window keeps asking for the front.
+    coming_forward: Option<Instant>,
     install_after_save: bool,
     fixture: bool,
     mini: mini::MiniPlayer,
@@ -810,7 +858,12 @@ pub struct App {
 }
 
 impl App {
-    fn new(cc: &eframe::CreationContext<'_>, options: Options, restart: Arc<AtomicBool>) -> Self {
+    fn new(
+        cc: &eframe::CreationContext<'_>,
+        options: Options,
+        restart: Arc<AtomicBool>,
+        running: &mut Running,
+    ) -> Self {
         theme::install(&cc.egui_ctx);
         let appearance: appearance::Preferences = cc
             .storage
@@ -846,6 +899,11 @@ impl App {
         let mut app = Self {
             updates: updates::Updates::new(cc.storage),
             restart,
+            show_requests: running.requests({
+                let ctx = cc.egui_ctx.clone();
+                move || ctx.request_repaint()
+            }),
+            coming_forward: None,
             install_after_save: false,
             fixture: false,
             mini: mini::MiniPlayer::new(cc.storage),
@@ -2011,6 +2069,36 @@ impl App {
         }
     }
 
+    /// Brings the window forward when Lite is started again.
+    fn answer_show_requests(&mut self, ctx: &egui::Context) {
+        // A window that is closing leaves the request to the new copy.
+        if ctx.input(|i| i.viewport().close_requested()) {
+            return;
+        }
+        while let Ok(request) = self.show_requests.try_recv() {
+            #[cfg(target_os = "macos")]
+            menu::unhide_app();
+            ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+            self.coming_forward = Some(Instant::now() + Duration::from_secs(1));
+            request.confirm();
+        }
+        // A minimized window cannot take the focus until the system restored it.
+        if let Some(until) = self.coming_forward {
+            if ctx.input(|i| i.viewport().focused == Some(true)) {
+                self.coming_forward = None;
+            } else if Instant::now() < until {
+                ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+                ctx.request_repaint_after(Duration::from_millis(100));
+            } else {
+                // Wayland does not let an app raise its own window.
+                self.coming_forward = None;
+                ctx.send_viewport_cmd(egui::ViewportCommand::RequestUserAttention(
+                    egui::UserAttentionType::Informational,
+                ));
+            }
+        }
+    }
+
     /// Opens a page from the sidebar and starts a new history there.
     fn mixes_available(&self) -> bool {
         self.fixture
@@ -2296,6 +2384,7 @@ impl eframe::App for App {
                 ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
             }
         }
+        self.answer_show_requests(ctx);
         while let Ok((generation, message)) = self.receive.try_recv() {
             self.handle(generation, message);
         }
