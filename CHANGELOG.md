@@ -4,10 +4,14 @@
 
 Playback that recovers from longer interruptions, and song lists that work the way they look.
 
+### Added
+
+- **Select several songs.** ⌘-click or Shift-click songs in any list, or press ⌘A for all of them (Ctrl on Windows and Linux). Then play them, play them next, add them to the queue, add them to one or more playlists, or remove them from the queue. The buttons appear under the list, and right-clicking a selected song offers the same. ([#27](https://github.com/cyberdeliaAI/tagcast-lite/issues/27))
+
 ### Improved
 
 - **Playback recovery.** Lite now tries up to five times over about 15 seconds before playback stops, and starts counting again once a song plays normally. Streams without byte ranges get a minute instead of 12 seconds to return to the current position, which could end in "This position is not yet seekable". ([#20](https://github.com/cyberdeliaAI/tagcast-lite/issues/20))
-- **Add to playlist.** Lite no longer downloads your whole library again after each addition, so you can add the next song right away. It still does if something else in the library changed or iBroadcast did not confirm the addition. For several playlists at once, it checks the library once per round. ([#27](https://github.com/cyberdeliaAI/tagcast-lite/issues/27))
+- **Add to playlist.** Lite no longer downloads your whole library again after each addition, so you can add the next song right away. It still does if something else in the library changed or iBroadcast did not confirm the addition. For several playlists at once, it checks the library once per round. **Add to playlist…** is now in the menu of a song in every list, also in search results, playlists, Favourites and the queue. ([#27](https://github.com/cyberdeliaAI/tagcast-lite/issues/27))
 - **Keyboard and screen readers.** Enter plays the focused song and its ⋯ menu can be reached with Tab. The position and volume bars answer the arrow keys. Song rows say what is playing or a favourite, Shuffle and Repeat say whether they are on, and menus in Settings have names.
 - **Session.** When iBroadcast refuses the session while your saved library is open, Lite shows a message with **Sign in again**. A short network or server problem no longer ends a sign-in that is waiting for your approval.
 - **Appearance.** Switches that are off have an outline, and accent text in the light Amber theme is darker.
@@ -20,6 +24,7 @@ Playback that recovers from longer interruptions, and song lists that work the w
 - A queue of more than 10,000 songs is saved around the current song. It used to be lost on quitting.
 - Artist radio, Back, Forward and an open playlist survive a library update, such as after adding a song to a playlist.
 - The format pill stays visible for HLS and Original MP3 streams, and in smaller windows.
+- The outline around the song that has keyboard focus stays visible when that song is selected.
 - Right-clicking a column name in Songs opens the column menu, and double-clicking a column edge resets its width.
 - Starting Lite while it is already open brings its window to the front. Two copies could overwrite each other's favourites, mixes and history, and one could lose its sign-in. For the same reason, `--logout` asks you to close Lite first.
 - If saved favourites, mixes and history cannot be read, Lite keeps the file under another name instead of overwriting it.

@@ -41,13 +41,13 @@ impl Target {
     fn after(&self, added: &[u64], reply: &Value) -> Option<Vec<u64>> {
         let ids = reply.as_array()?.iter().map(number);
         let reply: Vec<u64> = ids.filter(|id| *id > 0).collect();
-        let listed: HashSet<_> = reply.iter().collect();
+        let [listed, sent] = [&reply[..], added].map(|ids| ids.iter().collect::<HashSet<_>>());
         if self.before.iter().all(|id| listed.contains(id)) {
             return Some(reply);
         }
         reply
             .iter()
-            .all(|id| added.contains(id))
+            .all(|id| sent.contains(id))
             .then(|| [&self.before, added].concat())
     }
 }
@@ -413,7 +413,7 @@ fn inspect(value: &Value, target: &Target) -> Result<Vec<u64>> {
             return Err(Failure::Invalid(if target.tracks.len() == 1 {
                 "The song is no longer available in this library"
             } else {
-                "Some songs are no longer available. Reload the library and choose the album again"
+                "Some songs are no longer available. Reload the library and choose them again"
             }));
         }
     }

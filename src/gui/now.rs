@@ -1143,7 +1143,7 @@ impl App {
                 ui.close();
             }
             if ui.button("Remove from queue").clicked() {
-                actions.push(Action::QueueRemove(index));
+                actions.push(Action::QueueRemove(vec![index]));
                 ui.close();
             }
         });

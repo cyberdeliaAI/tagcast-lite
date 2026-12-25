@@ -1,6 +1,9 @@
 //! The session's play queue: order, Play next, shuffle and repeat.
 
-use std::{collections::HashMap, sync::Arc};
+use std::{
+    collections::{HashMap, HashSet},
+    sync::Arc,
+};
 
 use serde::{Deserialize, Serialize};
 
@@ -177,26 +180,32 @@ impl Queue {
         }
     }
 
-    pub fn remove(&mut self, index: usize) -> Removed {
-        if index >= self.items.len() {
-            return Removed::Other;
-        }
-        let entry = self.items.remove(index);
+    /// Takes rows out. If the current one is among them, the first row that is
+    /// left after it becomes current.
+    pub fn remove(&mut self, rows: &[usize]) -> Removed {
+        let rows: HashSet<_> = rows.iter().copied().collect();
+        let mut removed = HashSet::new();
+        let mut row = 0;
+        self.items.retain(|entry| {
+            let keep = !rows.contains(&row);
+            if !keep {
+                removed.insert(entry.uid);
+            }
+            row += 1;
+            keep
+        });
         if let Some(original) = &mut self.original {
-            original.retain(|uid| *uid != entry.uid);
+            original.retain(|uid| !removed.contains(uid));
         }
-        match self.current {
-            Some(current) if current == index => {
-                if index >= self.items.len() {
-                    self.current = None;
-                }
-                Removed::Current
-            }
-            Some(current) if index < current => {
-                self.current = Some(current - 1);
-                Removed::Other
-            }
-            _ => Removed::Other,
+        let Some(current) = self.current else {
+            return Removed::Other;
+        };
+        let next = current - rows.iter().filter(|row| **row < current).count();
+        self.current = (next < self.items.len()).then_some(next);
+        if rows.contains(&current) {
+            Removed::Current
+        } else {
+            Removed::Other
         }
     }
 
@@ -208,8 +217,7 @@ impl Queue {
             return;
         }
         if let Some(original) = &mut self.original {
-            let removed: std::collections::HashSet<_> =
-                self.items[..remove].iter().map(|entry| entry.uid).collect();
+            let removed: HashSet<_> = self.items[..remove].iter().map(|entry| entry.uid).collect();
             original.retain(|uid| !removed.contains(uid));
         }
         self.items.drain(..remove);
@@ -222,7 +230,7 @@ impl Queue {
             Some(current) => self.items.truncate(current + 1),
             None => self.items.clear(),
         }
-        let kept: std::collections::HashSet<_> = self.items.iter().map(|e| e.uid).collect();
+        let kept: HashSet<_> = self.items.iter().map(|e| e.uid).collect();
         if let Some(original) = &mut self.original {
             original.retain(|uid| kept.contains(uid));
         }
@@ -278,7 +286,7 @@ impl Queue {
             .take_while(|e| e.up_next)
             .cloned()
             .collect();
-        let pinned_ids: std::collections::HashSet<_> = pinned.iter().map(|e| e.uid).collect();
+        let pinned_ids: HashSet<_> = pinned.iter().map(|e| e.uid).collect();
         let mut rest: Vec<Entry> = self
             .items
             .drain(..)
@@ -374,6 +382,37 @@ mod tests {
 
     fn ids(queue: &Queue) -> Vec<u64> {
         queue.items.iter().map(|e| e.track.id).collect()
+    }
+
+    #[test]
+    fn removing_several_songs_keeps_the_playing_one_or_moves_on_past_them() {
+        let queue = || {
+            let mut queue = Queue::default();
+            queue.replace(tracks(&[1, 2, 3, 4, 5, 6]), Some(3), false);
+            queue
+        };
+        let mut kept = queue();
+        assert!(matches!(kept.remove(&[5, 0, 1]), Removed::Other));
+        assert_eq!(ids(&kept), [3, 4, 5]);
+        assert_eq!(kept.current, Some(1), "song 4 still plays");
+
+        let mut moved = queue();
+        assert!(matches!(moved.remove(&[1, 3, 4]), Removed::Current));
+        assert_eq!(ids(&moved), [1, 3, 6]);
+        assert_eq!(moved.current, Some(2), "song 6 is next");
+
+        let mut ended = queue();
+        assert!(matches!(ended.remove(&[2, 3, 4, 5]), Removed::Current));
+        assert_eq!((ids(&ended), ended.current), (vec![1, 2], None));
+
+        // Removed songs do not come back when shuffle is turned off.
+        let mut shuffled = queue();
+        shuffled.set_shuffle(true);
+        let removed = [1, 2].map(|row: usize| shuffled.items[row].track.id);
+        shuffled.remove(&[1, 2]);
+        shuffled.set_shuffle(false);
+        let left: Vec<u64> = (1..=6).filter(|id| !removed.contains(id)).collect();
+        assert_eq!(ids(&shuffled), left);
     }
 
     #[test]
@@ -526,9 +565,9 @@ mod tests {
     fn removing_and_wrapping_track_the_current_entry() {
         let mut queue = Queue::default();
         queue.replace(tracks(&[1, 2, 3]), Some(1), false);
-        assert!(matches!(queue.remove(0), Removed::Other));
+        assert!(matches!(queue.remove(&[0]), Removed::Other));
         assert_eq!(queue.current, Some(0));
-        assert!(matches!(queue.remove(0), Removed::Current));
+        assert!(matches!(queue.remove(&[0]), Removed::Current));
         assert_eq!(queue.current_entry().unwrap().track.id, 3);
         assert_eq!(queue.advance(false), None);
         assert_eq!(queue.current, Some(0));
