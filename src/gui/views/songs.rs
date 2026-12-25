@@ -277,18 +277,24 @@ impl App {
             .get_or_insert_with(|| Arc::new(mix.matching_tracks(catalog)));
         let edit = &mut self.account.mix_edit;
         page_header(ui, name, &count(rows.len(), "song", "songs"), |ui| {
-            let muted = theme::colors(ui.ctx()).muted;
-            let more = theme::icon_button(ui, Icon::More, theme::PILL_HEIGHT, muted, "More");
-            egui::Popup::menu(&more).show(|ui| {
+            let mut manage = |ui: &mut Ui| {
                 if ui.button("Rename…").clicked() {
                     *edit = Some(mixes::Edit::rename(name));
                 }
                 if ui.button("Delete…").clicked() {
                     *edit = Some(mixes::Edit::delete(name));
                 }
-            });
-            if !rows.is_empty() {
-                play_buttons_reversed(ui, rows, actions);
+            };
+            if rows.is_empty() {
+                let muted = theme::colors(ui.ctx()).muted;
+                let more = theme::icon_button(ui, Icon::More, theme::PILL_HEIGHT, muted, "More");
+                egui::Popup::menu(&more).show(manage);
+            } else {
+                let labels = ["Play", "Shuffle"];
+                play_buttons_with_menu(ui, rows, actions, true, labels, |ui| {
+                    ui.separator();
+                    manage(ui);
+                });
             }
         });
         ui.weak(mix.rules());

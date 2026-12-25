@@ -1357,7 +1357,8 @@ pub fn clipped(
 }
 
 /// Shows `text` in full while the pointer rests on `rect`, if [`clipped`] or
-/// [`line`] shortened it there to fit `width`.
+/// [`line`] shortened it there to fit `width`. Call it after adding a link in
+/// the same place, which would otherwise keep the pointer to itself.
 pub fn full_text(ui: &Ui, rect: Rect, text: &str, font: FontId, width: f32) {
     if !ui.rect_contains_pointer(rect) {
         return;

@@ -651,11 +651,12 @@ pub(super) fn track_row(
             muted,
             range.span(),
         );
+        let response = (enabled && buttons)
+            .then(|| ui.interact(shown.expand(2.0), id.with(key), Sense::click()));
         theme::full_text(ui, shown, label, font.clone(), range.span());
-        if !enabled || !buttons {
+        let Some(response) = response else {
             return false;
-        }
-        let response = ui.interact(shown.expand(2.0), id.with(key), Sense::click());
+        };
         if response.hovered() {
             painter.hline(
                 shown.x_range(),
@@ -1377,6 +1378,8 @@ mod row_tests {
         events: Vec<RowEvent>,
         /// The filled and outlined boxes, from back to front.
         boxes: Vec<egui::epaint::RectShape>,
+        /// Text drawn in full, without an ellipsis.
+        whole: Vec<String>,
     }
 
     impl Frame {
@@ -1392,6 +1395,7 @@ mod row_tests {
     struct Rows {
         ctx: egui::Context,
         columns: ColumnPrefs,
+        artist: &'static str,
         playing: bool,
         starred: Option<usize>,
         picked: Vec<usize>,
@@ -1405,6 +1409,7 @@ mod row_tests {
             Self {
                 ctx,
                 columns: ColumnPrefs::default(),
+                artist: "An Artist",
                 playing,
                 starred: None,
                 picked: Vec::new(),
@@ -1441,7 +1446,7 @@ mod row_tests {
                 for (row, title) in ["One", "Two", "Three"].into_iter().enumerate() {
                     let track = Track {
                         title: title.into(),
-                        artist: "An Artist".into(),
+                        artist: self.artist.into(),
                         ..track(row as u64 + 1)
                     };
                     let state = RowState {
@@ -1495,6 +1500,16 @@ mod row_tests {
                     })
                     .collect(),
                 events: row_events,
+                whole: output
+                    .shapes
+                    .iter()
+                    .filter_map(|entry| match &entry.shape {
+                        egui::Shape::Text(text) if !text.galley.elided => {
+                            Some(text.galley.text().to_owned())
+                        }
+                        _ => None,
+                    })
+                    .collect(),
                 boxes: output
                     .shapes
                     .into_iter()
@@ -1618,6 +1633,32 @@ mod row_tests {
         let closed = rows.press(egui::Key::Escape);
         assert!(closed.find("Play next").is_none());
         assert_eq!(closed.focus.as_deref(), Some("More"));
+    }
+
+    #[test]
+    fn a_shortened_link_shows_its_full_text_and_still_opens() {
+        const LONG: &str = "An Artist with a name that is much too long for the column it is in";
+        let mut rows = Rows::new(true);
+        rows.artist = LONG;
+        let left = egui::PointerButton::Primary;
+        let row = rows
+            .frame(Vec::new())
+            .labels
+            .iter()
+            .find(|(label, _)| label.starts_with("One, "))
+            .unwrap()
+            .1;
+        let artist = (0..row.width() as usize)
+            .map(|x| pos2(row.left() + x as f32, row.center().y - 2.0))
+            .step_by(20)
+            .find(|pos| rows.click(*pos, left).events == [RowEvent::Artist(0)])
+            .expect("the artist is a link");
+        let shown = |frame: Frame| frame.whole.iter().any(|text| text == LONG);
+        rows.frame(vec![egui::Event::PointerMoved(pos2(1.0, 290.0))]);
+        assert!(!shown(rows.frame(Vec::new())));
+        rows.frame(vec![egui::Event::PointerMoved(artist)]);
+        assert!((0..90).any(|_| shown(rows.frame(Vec::new()))));
+        assert_eq!(rows.click(artist, left).events, [RowEvent::Artist(0)]);
     }
 
     #[test]

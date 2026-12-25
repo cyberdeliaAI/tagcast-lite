@@ -383,6 +383,18 @@ fn play_buttons_with_labels(
     rtl: bool,
     labels: [&str; 2],
 ) {
+    play_buttons_with_menu(ui, tracks, actions, rtl, labels, |_| {});
+}
+
+/// `extra` adds its own commands under the queue commands in the menu.
+fn play_buttons_with_menu(
+    ui: &mut Ui,
+    tracks: &[usize],
+    actions: &mut Vec<Action>,
+    rtl: bool,
+    labels: [&str; 2],
+    extra: impl FnOnce(&mut Ui),
+) {
     let colors = theme::colors(ui.ctx());
     let enabled = !tracks.is_empty();
     ui.add_enabled_ui(enabled, |ui| {
@@ -423,7 +435,10 @@ fn play_buttons_with_labels(
             }
         }
         let Some(more) = more else { return };
-        egui::Popup::menu(&more).show(|ui| queue_commands(ui, tracks, actions));
+        egui::Popup::menu(&more).show(|ui| {
+            queue_commands(ui, tracks, actions);
+            extra(ui);
+        });
     });
 }
 

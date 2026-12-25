@@ -414,8 +414,8 @@ impl App {
                     colors.text,
                     width,
                 );
-                theme::full_text(ui, title, &track.title, strong(Size::LEAD), width);
                 let title_click = ui.interact(title, Id::unique("np-title"), Sense::click());
+                theme::full_text(ui, title, &track.title, strong(Size::LEAD), width);
                 title_click.widget_info(|| {
                     egui::WidgetInfo::labeled(
                         egui::Role::Link,
@@ -462,8 +462,8 @@ impl App {
                     });
                     status.on_hover_text(&line);
                 } else if !matches!(snapshot.phase, Phase::Buffering) {
-                    theme::full_text(ui, sub, &line, regular(Size::SMALL), width);
                     let artist_click = ui.interact(sub, Id::unique("np-artist"), Sense::click());
+                    theme::full_text(ui, sub, &line, regular(Size::SMALL), width);
                     // Screen readers hear whom the link opens, like the title's album link.
                     artist_click.widget_info(|| {
                         let name = if line.is_empty() {

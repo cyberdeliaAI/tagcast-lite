@@ -2,6 +2,8 @@
 
 use tagcast_player::audio::{Phase, Snapshot};
 
+/// Seconds of sound that show that songs do play.
+pub(super) const PLAYS: f64 = 3.0;
 /// After this many in a row the cause is probably not the songs.
 const LIMIT: u8 = 3;
 
@@ -19,8 +21,8 @@ pub(super) enum Next {
 pub(super) struct Unplayable(u8);
 
 impl Unplayable {
-    /// A song was heard, so what comes next starts with a clean slate.
-    pub fn heard(&mut self) {
+    /// Starts counting again: a song plays, or the listener chose another.
+    pub fn reset(&mut self) {
         self.0 = 0;
     }
 
@@ -64,7 +66,7 @@ mod tests {
         assert_eq!(songs.failed(&missing, true), Next::GiveUp);
         // Starting again by hand gets the same patience.
         assert_eq!(songs.failed(&missing, true), Next::Skip);
-        songs.heard();
+        songs.reset();
         assert_eq!(songs.failed(&missing, true), Next::Skip);
         assert_eq!(songs.failed(&missing, true), Next::Skip);
         assert_eq!(songs.failed(&missing, true), Next::GiveUp);

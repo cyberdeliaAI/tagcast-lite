@@ -261,8 +261,8 @@ impl App {
                     album_shelf(
                         ui,
                         Shelf {
-                            title: "Continue this album",
-                            subtitle: Some("Play goes on with the song where you stopped."),
+                            title: "Continue listening",
+                            subtitle: Some("Albums you left halfway. Play goes on with the song where you stopped."),
                             button: None,
                             empty: "",
                             albums: &halfway_albums,

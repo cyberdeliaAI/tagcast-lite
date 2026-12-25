@@ -1619,8 +1619,8 @@ impl App {
 
     /// Goes on with the next song when iBroadcast cannot deliver this one.
     fn skip_unplayable(&mut self, snapshot: &audio::Snapshot) {
-        if snapshot.listened >= 10.0 {
-            self.unplayable.heard();
+        if snapshot.listened >= unplayable::PLAYS {
+            self.unplayable.reset();
         }
         let Some(entry) = self.queue.current_entry() else {
             return;
@@ -1698,6 +1698,12 @@ impl App {
                 | Action::SetShuffle(_)
         ) {
             self.mark_listening();
+        }
+        if matches!(
+            action,
+            Action::Play { .. } | Action::QueueJump(_) | Action::Next | Action::Previous
+        ) {
+            self.unplayable.reset();
         }
         match action {
             // Dialogs do not fit in the mini player, and an open one would keep
@@ -2598,7 +2604,7 @@ impl eframe::App for App {
         }
         if snapshot.phase == Phase::Ended && !snapshot.paused && !self.ending_handled {
             self.ending_handled = true;
-            self.unplayable.heard();
+            self.unplayable.reset();
             self.next(false);
             self.mark_listening();
         }
