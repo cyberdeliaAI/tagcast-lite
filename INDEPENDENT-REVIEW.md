@@ -12,7 +12,7 @@ The three most important problems, now fixed:
 2. The Pause icon on the playing song in a list restarted the song and replaced the queue.
 3. The audio callback played a block of silence whenever it met another thread at the player state.
 
-The first four recommendations have been carried out since: a security update, protection against two copies running at once, playlist changes without reloading the library, and selecting several songs at once.
+All thirteen recommendations and the three ideas below have been carried out since. What remains is checking with a real account, on Windows and on Linux. See [what I could not check](#what-i-could-not-check).
 
 ## What I fixed
 
@@ -58,9 +58,9 @@ Severity is the effect on a listener. "Proven" means that a new test or check fa
 - Settings menus, Shuffle and Repeat have proper names and states for screen readers. The shortcut list includes the mini player.
 - 256 instead of 64 TheAudioDB notes are kept, closer to the promised 30 days.
 
-## What I recommend next
+## What I recommended next
 
-Ordered by priority. Only the first four have been done.
+Ordered by priority. All of these have been done.
 
 | # | Recommendation | Impact | Effort |
 | --- | --- | --- | --- |
@@ -68,15 +68,15 @@ Ordered by priority. Only the first four have been done.
 | 2 | **Done: run one copy at a time.** Two copies shared one sign-in and one listening file. In a test, the second one to save wiped the other's new favourite, and with a server that replaces refresh tokens it lost its sign-in. A second start now shows the open window. | High | Medium |
 | 3 | **Done: do not reload the whole library after a playlist change.** Lite fetched and read everything again, and the next addition waited for it. Now it updates the playlist in its own copy. See the note below. | High for large libraries | Medium |
 | 4 | **Done: select several songs at once** for playlists and the queue. This was the unfinished half of issue 27. It works in every song list and on the Queue page. See the note below. | High | Medium |
-| 5 | **Skip a song that cannot be played**, with a message and a stop after about three in a row. Now one broken file stops the evening. This changes behaviour, so it is your call. | Medium | Small |
-| 6 | **Let people delete and rename saved mixes.** They can only be added. | Medium | Small |
-| 7 | **Linux: do not treat every ALSA error as a lost device.** The audio library also reports hiccups that it recovers from, and Lite then asks for **Reconnect**. Needs a Linux machine to verify. | Medium | Small |
-| 8 | **Tell a refused song from a refused session.** A 401 or 403 on one audio file is shown as a session problem. | Medium | Small |
-| 9 | **Clean up the data folder.** Quitting while the library is being saved leaves a partial temporary file. Snapshots of old client IDs also stay. | Low | Small |
-| 10 | **Allow slow update downloads.** The whole download must finish in 160 seconds, and proxies are ignored. | Low | Small |
-| 11 | **Document or remove the Last.fm key at sign-out.** It is a private but plain file, and the next account on that computer uses it. | Low | Small |
-| 12 | **Finish the contrast work.** Danger text in dark Nord (3.81:1) and Gruvbox (4.39:1), button text in dark Forest (4.19:1), and hovered buttons in dark Lite (3.61:1). | Low | Small |
-| 13 | **Smaller window details.** Quitting from full-screen lyrics probably reopens full screen, the mini player may reopen the library partly off-screen, dragging the lyrics scroll bar does not pause Follow, and shortened titles have no tooltip. | Low | Small each |
+| 5 | **Done: skip a song that cannot be played**, with a message and a stop after three in a row. One broken file used to stop the evening. See the note below. | Medium | Small |
+| 6 | **Done: let people delete and rename saved mixes.** They could only be added. | Medium | Small |
+| 7 | **Done, but not tried on Linux: do not treat every ALSA error as a lost device.** The audio library also reports hiccups that it recovers from. Lite now asks for **Reconnect** only if the device is gone or no sound was requested for two seconds. | Medium | Small |
+| 8 | **Done: tell a refused song from a refused session.** If iBroadcast still refuses one audio file after the session was renewed, Lite blames the song and skips it. | Medium | Small |
+| 9 | **Done: clean up the data folder.** Lite removes partial files older than an hour and library copies of other client IDs older than 30 days. | Low | Small |
+| 10 | **Done: allow slow update downloads.** A download may take an hour instead of 160 seconds, and proxies are used. | Low | Small |
+| 11 | **Done: document that the Last.fm key stays after sign-out.** Settings and the README say so. I did not remove it, because **Sign in again** also signs out and would then lose the key. | Low | Small |
+| 12 | **Done: finish the contrast work.** Danger text in dark Nord and Gruvbox, button text in dark Forest and hovered buttons in dark Lite are now at least 4.5:1. The theme test covers them for all 18 themes. | Low | Small |
+| 13 | **Done: smaller window details.** Lite reopens the library window at its own size and place, also after quitting from the mini player or full-screen lyrics. Dragging the lyrics scroll bar pauses Follow, and shortened names show in full on hover. | Low | Small each |
 
 **Note on playlist changes.** Lite asks iBroadcast for the library's modification time before and after adding. If nothing else changed before, it updates its own copy and takes over the new time. It still fetches the library when something else changed, when a reply is lost, or when the reply does not fit the playlist it knows. Two limits remain:
 
@@ -91,19 +91,21 @@ I tried this in a scratch copy of the app with 30,000 made-up songs and a stand-
 - A song that is in a playlist twice counts once in a selection. In the queue, each copy can be selected on its own.
 - There is no undo for removing songs from the queue, as before, so removing many at once deserves some care.
 
+**Note on songs that cannot be played.** Lite skips a song only if the problem lies with that song: iBroadcast does not have it or refuses it, or Lite cannot decode it. A lost connection, a session problem or a lost audio output stops as before, because the next song would fail too. It does not skip with **Repeat one** on or when nothing follows. I do not know how the real service answers for a song it refuses; I used 403 and 404 replies from a stand-in server.
+
 ### Maintainability
 
-- `src/gui/views.rs` is over 8,000 lines. Split it by page (songs, albums, search, player bar) when you next work there, not as a project of its own.
-- `App` holds most state, and `sign_out` and `library_ready` reset it by hand. Several bugs above came from a forgotten field. Grouping per-account state in one struct that is replaced as a whole would prevent that.
-- `docs/next-release.md` looks out of date: the sign-in card already explains the code. I left the file alone.
+- **Done:** `src/gui/views.rs` had over 8,000 lines. It is now split by page under `src/gui/views/`. A comparison of the code before and after showed only moves and wider visibility.
+- **Done:** everything that belongs to the open account sits in one struct, `AccountState`, which is replaced as a whole. `sign_out` and `library_ready` used to reset it by hand, and several bugs above came from a forgotten field.
+- **Done:** 18 screenshots that nothing showed any more are gone, about 7 MB. They remain in the Git history; rewriting that would break existing copies and links.
 
-## Ideas that would set Lite apart
+## Ideas that set Lite apart
 
-These are proposals, not plans.
+These were proposals. All three are in now.
 
-- **Continue this album.** Lite treats albums as the main unit but forgets where you were in one. Home could offer the albums you left halfway. Small, and it fits the product.
-- **Copy playback details.** One button in the interruption message that copies stream type, position, attempts and cause, without account data. Issue 20 would have been much easier to solve.
-- **Not heard in a while.** Lite keeps the last 250 plays. One date per album would be enough for a rediscovery shelf that needs no outside service.
+- **Continue listening.** Home offers the albums you left halfway in the last 30 days, and Play goes on with the song where you stopped. Lite remembers this only for albums played in order.
+- **Copy playback details.** The menu of an interrupted song copies stream type, position, attempts and cause, without the song or the account. Issue 20 would have been much easier to solve with it.
+- **Not heard in a while.** Home brings back albums last heard 30 days ago or longer. Lite keeps one day per album on this computer, for up to 5,000 albums. It starts empty, because older versions did not keep these days.
 
 ## Design decisions I looked at
 
@@ -115,13 +117,15 @@ These are proposals, not plans.
 ## How I checked
 
 - Read the code, documents, history, open issues and pull requests. Two assistants reviewed the interface files; I checked their findings in the code before acting on them.
-- Unit tests: 173 pass (158 before the review, 194 with the recommendations done since). One live sign-in test stays skipped, as before. Clippy and formatting are clean.
+- Unit tests: 205 pass (158 before the review, 173 with the first fixes). One live sign-in test stays skipped, as before. Clippy and formatting are clean, and the code also passes the compiler checks for Windows.
 - Playback checks with synthetic audio pass, with two new cases: an outage that lasts, and a slow restart without byte ranges.
 - Ran a scratch copy of the app with a made-up library and silent audio, and looked at Songs, Up next, the session message, Settings and the format pill.
+- Later in the same way: missing, refused and damaged songs, renaming and deleting a mix, the new Home shelves, signing out, quitting from the mini player, dragging the lyrics and four themes. This turned up two mistakes in my own changes, which are fixed: a song played for a few seconds before a broken one counted wrongly, and shortened links did not show their full text.
 
 ## What I could not check
 
 - **A real iBroadcast account.** I did not sign in, stream or change a playlist. Which stream type caused issue 20 is an inference from the message and the code.
-- **Windows and Linux.** Everything ran on macOS on Apple silicon.
+- **Windows and Linux.** Everything ran on macOS on Apple silicon. GitHub builds Lite and runs the tests on all systems, but nobody has used these changes there. That matters most for the ALSA change.
+- **Full-screen lyrics.** macOS refused full screen during the last trial because the screen was locked. How the window reopens after them is covered by a test only.
 - **Real sound output, VoiceOver and updating the app.** The new names and states were checked in tests or code, not by listening.
 - Items in the recommendations come from reading the code unless they say otherwise.

@@ -2,19 +2,25 @@
 
 ## Unreleased
 
-Playback that recovers from longer interruptions, and song lists that work the way they look.
+Playback that recovers from longer interruptions and plays on past broken songs, several songs at once, and a Home page that remembers where you stopped.
 
 ### Added
 
 - **Select several songs.** ⌘-click or Shift-click songs in any list, or press ⌘A for all of them (Ctrl on Windows and Linux). Then play them, play them next, add them to the queue, add them to one or more playlists, or remove them from the queue. The buttons appear under the list, and right-clicking a selected song offers the same. ([#27](https://github.com/cyberdeliaAI/tagcast-lite/issues/27))
+- **Continue listening.** Home shows the albums you left halfway. Play goes on with the song where you stopped.
+- **Not heard in a while.** Home brings back albums you last heard a month or longer ago. Lite starts keeping these dates with this version.
+- **Rename or delete a mix** with **More** on its page.
+- **Copy playback details.** When a song is interrupted, its menu can copy technical details for a bug report, without the song or your account.
 
 ### Improved
 
 - **Playback recovery.** Lite now tries up to five times over about 15 seconds before playback stops, and starts counting again once a song plays normally. Streams without byte ranges get a minute instead of 12 seconds to return to the current position, which could end in "This position is not yet seekable". ([#20](https://github.com/cyberdeliaAI/tagcast-lite/issues/20))
+- **Songs that cannot be played.** Lite skips a song that is missing, damaged or refused by iBroadcast, and says so. After three in a row it stops. One such song used to end playback, and a refused song looked like a problem with your sign-in.
 - **Add to playlist.** Lite no longer downloads your whole library again after each addition, so you can add the next song right away. It still does if something else in the library changed or iBroadcast did not confirm the addition. For several playlists at once, it checks the library once per round. **Add to playlist…** is now in the menu of a song in every list, also in search results, playlists, Favourites and the queue. ([#27](https://github.com/cyberdeliaAI/tagcast-lite/issues/27))
 - **Keyboard and screen readers.** Enter plays the focused song and its ⋯ menu can be reached with Tab. The position and volume bars answer the arrow keys. Song rows say what is playing or a favourite, Shuffle and Repeat say whether they are on, and menus in Settings have names.
 - **Session.** When iBroadcast refuses the session while your saved library is open, Lite shows a message with **Sign in again**. A short network or server problem no longer ends a sign-in that is waiting for your approval.
-- **Appearance.** Switches that are off have an outline, and accent text in the light Amber theme is darker.
+- **Appearance.** Switches that are off have an outline, and accent text in the light Amber theme is darker. Buttons and error messages are easier to read in dark Lite, Forest, Nord and Gruvbox. Hover a shortened title, artist or album to read all of it.
+- **Updates.** A slow download gets up to an hour instead of 160 seconds, and Lite uses your system's proxy settings.
 
 ### Fixed
 
@@ -28,6 +34,10 @@ Playback that recovers from longer interruptions, and song lists that work the w
 - Right-clicking a column name in Songs opens the column menu, and double-clicking a column edge resets its width.
 - Starting Lite while it is already open brings its window to the front. Two copies could overwrite each other's favourites, mixes and history, and one could lose its sign-in. For the same reason, `--logout` asks you to close Lite first.
 - If saved favourites, mixes and history cannot be read, Lite keeps the file under another name instead of overwriting it.
+- A hiccup in the sound system, mostly on Linux, no longer asks you to reconnect the audio output while it still plays.
+- Quitting from the mini player or full-screen lyrics no longer changes how the library window opens the next time.
+- Dragging the scroll bar of the lyrics pauses **Follow**, like scrolling does.
+- Lite removes unfinished files that were left in its data folder, and library copies of other client IDs after 30 days without use.
 - Opening the mini player closes Settings, so its keyboard shortcuts work.
 - Changing **Ignore “The” when sorting** while the library loads now also sorts the library that arrives.
 - Choosing the same sleep timer again restarts it, the speaker button restores sound after dragging the volume to zero, and LRCLIB problems are no longer reported as iBroadcast problems.
