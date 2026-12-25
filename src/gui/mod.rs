@@ -12,6 +12,7 @@ mod menu;
 mod mini;
 mod mixes;
 mod now;
+mod picked;
 mod playlist_edit;
 mod queue;
 mod queue_scroll;
@@ -245,7 +246,7 @@ mod history_tests {
                 Visit {
                     page: Page::Album(id),
                     now_open: false,
-                    selected: None,
+                    picked: Default::default(),
                     search: None,
                     album_sort: None,
                 },
@@ -545,7 +546,7 @@ pub enum Page {
 struct Visit {
     page: Page,
     now_open: bool,
-    selected: Option<u64>,
+    picked: picked::Picked,
     search: Option<(String, views::SearchTab, usize)>,
     album_sort: Option<(AlbumSort, bool)>,
 }
@@ -642,7 +643,7 @@ pub enum Action {
         next: bool,
     },
     QueueJump(usize),
-    QueueRemove(usize),
+    QueueRemove(Vec<usize>),
     QueueClear,
     /// Moves an upcoming entry; `to` is its index afterwards.
     QueueMove {
@@ -849,7 +850,8 @@ pub struct App {
     /// How many songs the search Songs tab draws so far.
     search_shown: usize,
     song_sort: (SongSort, bool),
-    selected: Option<u64>,
+    /// The highlighted songs in the list on the page.
+    picked: picked::Picked,
     art: Artwork,
     ibroadcast_badge: Option<egui::TextureHandle>,
     /// A requested position, shown until playback reaches it.
@@ -969,7 +971,7 @@ impl App {
             search_tab: views::SearchTab::All,
             search_shown: catalog::SEARCH_SONGS,
             song_sort: (SongSort::Artist, false),
-            selected: None,
+            picked: Default::default(),
             art: Artwork::new(cc.egui_ctx.clone()),
             ibroadcast_badge,
             seeking: None,
@@ -1153,6 +1155,7 @@ impl App {
         self.forward.clear();
         self.page = Page::Home;
         self.home_picks = None;
+        self.picked.clear();
         self.art.clear();
         if let Err(error) = logout(self.client_id.clone()) {
             self.notify(error.to_string());
@@ -1765,8 +1768,8 @@ impl App {
                     self.start_current();
                 }
             }
-            Action::QueueRemove(index) => {
-                if let Removed::Current = self.queue.remove(index) {
+            Action::QueueRemove(rows) => {
+                if let Removed::Current = self.queue.remove(&rows) {
                     if self.queue.current.is_some() {
                         self.start_current();
                     } else {
@@ -2153,6 +2156,7 @@ impl App {
             self.query.clear();
         }
         self.discovery.leave();
+        self.leave_picked(&page);
         self.page = page;
         self.history.clear();
         self.forward.clear();
@@ -2166,10 +2170,21 @@ impl App {
         }
         self.mix_rows = None;
         self.discovery.leave();
-        let previous = std::mem::replace(&mut self.page, page);
-        let visit = self.visit(previous, now_open);
+        let visit = self.visit(self.page.clone(), now_open);
         remember(&mut self.history, visit);
+        self.leave_picked(&page);
+        self.page = page;
         self.forward.clear();
+    }
+
+    /// What stays picked when `page` opens. Rows of the Queue page are known by
+    /// another number than songs elsewhere.
+    fn leave_picked(&mut self, page: &Page) {
+        if self.page == Page::Queue || *page == Page::Queue {
+            self.picked.clear();
+        } else {
+            self.picked.leave();
+        }
     }
 
     /// `page` as it is left now, so Back or Forward can show it the same way.
@@ -2189,7 +2204,7 @@ impl App {
         Visit {
             page,
             now_open,
-            selected: self.selected,
+            picked: self.picked.clone(),
             search,
             album_sort,
         }
@@ -2222,7 +2237,7 @@ impl App {
             }
         }
         self.now_open = visit.now_open;
-        self.selected = visit.selected;
+        self.picked = visit.picked;
         self.page = visit.page;
     }
 
@@ -2341,16 +2356,21 @@ impl App {
                 self.nudge_volume(false);
             }
             if !menu_open && input.consume_key(egui::Modifiers::NONE, Key::Escape) {
-                actions.push(if self.mini.active() {
-                    Action::ToggleMiniPlayer
+                if self.mini.active() {
+                    actions.push(Action::ToggleMiniPlayer);
                 } else if self.now_open {
-                    Action::ToggleNowPlaying
+                    actions.push(Action::ToggleNowPlaying);
                 } else if self.queue_overlay {
                     // Up next covers the page on a narrow window: close it first.
-                    Action::ToggleQueuePanel
+                    actions.push(Action::ToggleQueuePanel);
+                } else if self.picked.several().is_some() {
+                    self.picked.clear();
                 } else {
-                    Action::Back
-                });
+                    actions.push(Action::Back);
+                }
+            }
+            if input.consume_key(command, Key::A) {
+                self.picked.pick_all();
             }
             if input.consume_key(command, Key::R) {
                 actions.push(Action::Reload);
@@ -2596,6 +2616,7 @@ impl eframe::App for App {
             // An OS fullscreen exit and its Escape key can arrive in the same frame.
             ctx.input_mut(|input| input.consume_key(egui::Modifiers::NONE, Key::Escape));
         }
+        self.picked.next_frame();
         let mut actions = if self.settings_window.open || self.playlists.is_open() {
             Vec::new()
         } else {
@@ -2776,6 +2797,9 @@ impl eframe::App for App {
                             self.queue_preview(ui, &mut actions);
                         });
                 });
+        }
+        if self.picked.changed() {
+            ctx.request_repaint();
         }
         self.toast(&ctx);
         self.show_settings(&ctx, &mut actions);

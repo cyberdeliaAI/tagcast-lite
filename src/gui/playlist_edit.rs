@@ -1,6 +1,6 @@
 //! Add a song or album to an existing iBroadcast playlist.
 
-use std::{sync::Arc, thread};
+use std::{collections::HashSet, sync::Arc, thread};
 
 use eframe::egui::{self, RichText, Ui};
 use tagcast_player::{
@@ -19,31 +19,57 @@ use super::{
 
 pub(super) const ADD_TO_PLAYLIST: &str = "Add to playlist…";
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Selection {
     Song(u64),
+    /// Several songs, in the order to add them.
+    Songs(Vec<u64>),
     Album(u64),
 }
 
 impl Selection {
-    fn indices(self, catalog: &Catalog) -> Option<&[usize]> {
-        match self {
-            Self::Song(id) => catalog.by_id.get(&id).map(std::slice::from_ref),
-            Self::Album(id) => catalog
-                .album_index
-                .get(&id)
-                .map(|&index| catalog.albums[index].tracks.as_slice()),
+    /// A song that is in the queue twice is added once.
+    pub fn songs(mut ids: Vec<u64>) -> Self {
+        let mut seen = HashSet::new();
+        ids.retain(|id| seen.insert(*id));
+        match ids[..] {
+            [id] => Self::Song(id),
+            _ => Self::Songs(ids),
         }
     }
 
-    fn label(self, catalog: &Catalog, track_count: usize) -> Option<String> {
+    /// The songs to add, or `None` when one of them left the library.
+    fn tracks(&self, catalog: &Catalog) -> Option<Vec<u64>> {
+        let present = |id: &u64| catalog.track_index(*id).is_some();
+        match self {
+            Self::Song(id) => present(id).then(|| vec![*id]),
+            Self::Songs(ids) => ids.iter().all(present).then(|| ids.clone()),
+            Self::Album(id) => {
+                let album = &catalog.albums[*catalog.album_index.get(id)?];
+                let tracks = album.tracks.iter();
+                Some(tracks.map(|&index| catalog.track(index).id).collect())
+            }
+        }
+    }
+
+    /// What is added, in a sentence or on the button.
+    fn noun(&self) -> String {
+        match self {
+            Self::Song(_) => "song".into(),
+            Self::Songs(ids) => count(ids.len(), "song", "songs"),
+            Self::Album(_) => "album".into(),
+        }
+    }
+
+    fn label(&self, catalog: &Catalog, track_count: usize) -> Option<String> {
         match self {
             Self::Song(id) => {
-                let song = catalog.track(catalog.track_index(id)?);
+                let song = catalog.track(catalog.track_index(*id)?);
                 Some(format!("{} · {}", song.title, artist_label(&song.artist)))
             }
+            Self::Songs(_) => Some(self.noun()),
             Self::Album(id) => {
-                let album = &catalog.albums[*catalog.album_index.get(&id)?];
+                let album = &catalog.albums[*catalog.album_index.get(id)?];
                 Some(format!(
                     "{} · {} · {}",
                     album.name,
@@ -244,11 +270,9 @@ impl Panel {
                     Work::Saving => {
                         ui.horizontal(|ui| {
                             ui.spinner();
-                            ui.label(match dialog.source {
-                                Selection::Song(_) if dialog.selected.len() > 1 => "Checking the selected playlists and adding the song…",
-                                Selection::Song(_) => "Checking the playlist and adding the song…",
-                                Selection::Album(_) => "Checking the playlist and adding the album…",
-                            });
+                            let playlists = if dialog.selected.len() > 1 { "selected playlists" } else { "playlist" };
+                            let noun = dialog.source.noun();
+                            ui.label(format!("Checking the {playlists} and adding the {noun}…"));
                         });
                     }
                     Work::Finished(results) => {
@@ -295,12 +319,7 @@ impl Panel {
 impl Dialog {
     fn still_available(&self, catalog: &Catalog) -> bool {
         self.owner == catalog.library.owner
-            && self.source.indices(catalog).is_some_and(|indices| {
-                indices
-                    .iter()
-                    .map(|&index| catalog.track(index).id)
-                    .eq(self.tracks.iter().copied())
-            })
+            && self.source.tracks(catalog).as_ref() == Some(&self.tracks)
     }
 
     fn choose(&mut self, ui: &mut Ui, catalog: &Catalog, loading: bool, actions: &mut Vec<Action>) {
@@ -330,7 +349,7 @@ impl Dialog {
         if choices.is_empty() {
             ui.label("No playlists match your search.");
         }
-        let multiple = matches!(self.source, Selection::Song(_));
+        let multiple = !matches!(self.source, Selection::Album(_));
         egui::ScrollArea::vertical()
             .id_salt("add-to-playlist-choices")
             .auto_shrink([false, true])
@@ -339,8 +358,10 @@ impl Dialog {
                 for index in range {
                     let playlist = choices[index];
                     ui.push_id(playlist.id, |ui| {
-                        let already = missing_tracks(&self.tracks, playlist.tracks.iter().copied())
-                            .is_empty();
+                        // The songs differ, so a shorter playlist cannot hold them all.
+                        let already = playlist.tracks.len() >= self.tracks.len()
+                            && missing_tracks(&self.tracks, playlist.tracks.iter().copied())
+                                .is_empty();
                         let label = if already {
                             format!("{} · Already added", playlist.title)
                         } else {
@@ -378,27 +399,23 @@ impl Dialog {
                     });
                 }
             });
-        let label = match (self.source, self.selected.as_slice()) {
-            (Selection::Song(_), ids) if ids.len() > 1 => {
-                format!("Add song to {} playlists", ids.len())
+        if !matches!(self.source, Selection::Song(_))
+            && let [id] = self.selected[..]
+            && let Some(playlist) = catalog.playlist_index(id).map(|index| &playlists[index])
+        {
+            let missing = missing_tracks(&self.tracks, playlist.tracks.iter().copied()).len();
+            let already = self.tracks.len() - missing;
+            if already > 0 && missing > 0 {
+                ui.label(format!(
+                    "{} to add · {already} already in this playlist",
+                    count(missing, "song", "songs")
+                ));
             }
-            (Selection::Song(_), _) => "Add song".into(),
-            (Selection::Album(_), [id]) => {
-                if let Some(playlist) = catalog.playlist_index(*id).map(|index| &playlists[index]) {
-                    let missing =
-                        missing_tracks(&self.tracks, playlist.tracks.iter().copied()).len();
-                    let already = self.tracks.len() - missing;
-                    if already > 0 && missing > 0 {
-                        ui.label(format!(
-                            "{} to add · {already} already in this playlist",
-                            count(missing, "song", "songs")
-                        ));
-                    }
-                }
-                "Add album".into()
-            }
-            (Selection::Album(_), _) => "Add album".into(),
-        };
+        }
+        let mut label = format!("Add {}", self.source.noun());
+        if self.selected.len() > 1 {
+            label += &format!(" to {} playlists", self.selected.len());
+        }
         if ui
             .add_enabled(!self.selected.is_empty(), egui::Button::new(label))
             .clicked()
@@ -422,19 +439,12 @@ impl App {
             return;
         }
         let Some(catalog) = &self.catalog else { return };
-        let Some(indices) = source
-            .indices(catalog)
-            .filter(|indices| !indices.is_empty())
-        else {
+        let Some(tracks) = source.tracks(catalog).filter(|tracks| !tracks.is_empty()) else {
             return;
         };
-        let Some(label) = source.label(catalog, indices.len()) else {
+        let Some(label) = source.label(catalog, tracks.len()) else {
             return;
         };
-        let tracks = indices
-            .iter()
-            .map(|&index| catalog.track(index).id)
-            .collect();
         let owner = catalog.library.owner.clone();
         if self
             .playlists
@@ -638,10 +648,12 @@ impl App {
                         self.refresh_library(refresh);
                     }
                     Ok(outcome) => {
-                        let message = match (dialog.source, outcome) {
+                        let message = match (&dialog.source, outcome) {
                             (Selection::Song(_), Outcome::Present) => "Song added to playlist",
+                            (Selection::Songs(_), Outcome::Present) => "Songs added to playlist",
                             (Selection::Album(_), Outcome::Present) => "Album added to playlist",
                             (Selection::Song(_), _) => "That song is already in the playlist",
+                            (Selection::Songs(_), _) => "Those songs are already in the playlist",
                             (Selection::Album(_), _) => {
                                 "All songs from that album are already in the playlist"
                             }
@@ -730,6 +742,32 @@ mod tests {
             (scrollbar.x1 as f32 - right).abs() <= 16.0,
             "{scrollbar:?} vs {right}"
         );
+    }
+
+    #[test]
+    fn several_songs_are_added_in_order_while_all_are_in_the_library() {
+        let library = |ids: &[u64]| {
+            let tracks: serde_json::Map<_, _> = ids
+                .iter()
+                .map(|id| {
+                    let file = format!("/128/a/{id}");
+                    let track = serde_json::json!({"title": format!("Song {id}"), "file": file});
+                    (id.to_string(), track)
+                })
+                .collect();
+            let data = serde_json::json!({
+                "library": {"artists": {}, "albums": {}, "tracks": tracks}
+            });
+            let library = tagcast_player::account::Library::parse(&data).unwrap();
+            Catalog::with_ignore_the(library, false)
+        };
+        let catalog = library(&[1, 2, 3]);
+        let songs = Selection::songs(vec![3, 1]);
+        assert_eq!(songs.tracks(&catalog), Some(vec![3, 1]));
+        assert_eq!(songs.label(&catalog, 2).as_deref(), Some("2 songs"));
+        assert_eq!(songs.tracks(&library(&[1, 2])), None, "song 3 is gone");
+        assert_eq!(Selection::songs(vec![3, 1, 3]), songs, "each song once");
+        assert_eq!(Selection::songs(vec![2, 2]), Selection::Song(2));
     }
 
     #[test]

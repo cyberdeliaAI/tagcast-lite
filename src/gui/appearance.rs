@@ -1224,6 +1224,11 @@ fn shortcuts(ui: &mut Ui) {
     } else {
         "Ctrl"
     };
+    let shift = if cfg!(target_os = "macos") {
+        "⇧"
+    } else {
+        "Shift"
+    };
     let with = |key: &str| format!("{command} {key}");
     let groups = [
         (
@@ -1265,6 +1270,22 @@ fn shortcuts(ui: &mut Ui) {
                 ("Forward", vec![with("]")]),
                 ("Reload library", vec![with("R")]),
                 ("Settings", vec![with(",")]),
+            ],
+        ),
+        (
+            "SONG LISTS",
+            vec![
+                ("Select or deselect one more song", vec![with("click")]),
+                (
+                    "Select up to a song",
+                    vec![
+                        format!("{shift} click"),
+                        format!("{shift} ↑"),
+                        format!("{shift} ↓"),
+                    ],
+                ),
+                ("Select all songs", vec![with("A")]),
+                ("Clear the selection", vec!["Esc".to_owned()]),
             ],
         ),
     ];

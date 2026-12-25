@@ -179,6 +179,15 @@ locally saved favourites, queue and listening history.
   Added as the table narrows, and restores them as space allows. Pin Date Added in the
   column menu to keep it visible on narrow lists. Date Added sorts by iBroadcast’s song
   upload date, starts with the newest uploads and keeps unknown dates at the bottom.
+- **Several songs at once:** on any page with a song list, ⌘-click a song to select or
+  deselect it, Shift-click to select everything up to it, or press ⌘A for the whole list
+  (Ctrl on Windows and Linux). Shift with ↑ or ↓ selects from the song you clicked or
+  reached with Tab. A bar under the list then offers Play, Play next, Add to queue
+  and **Add to playlist…**, and so does right-clicking one of the selected songs. The
+  songs keep the order of the list, and songs that a search in the list hides are left out.
+  A song that is in a playlist twice counts once. On the **Queue** page, Remove from queue
+  takes the place of Play. Esc or ✕ clears the selection, and so does opening another
+  page. In **Up next** and **Now playing** you work with one song at a time.
 - **Play and Shuffle** on an album, artist or playlist page replace the queue.
   The ⋯ button next to them adds everything to the queue instead.
 - **Now-playing bar:** shuffle, previous, play/pause, next and repeat (off,
@@ -208,11 +217,13 @@ locally saved favourites, queue and listening history.
   follows, with the current song highlighted. Double-click a row to play it.
   Esc, the player bar cover or **Back to library** closes the view.
 - **Add to playlist:** use the note with a plus beside Shuffle in the player bar or **More → Add to playlist…**
-  in **Now playing**, on a song in **Songs**, or on an album's track list. On an album page or
+  in **Now playing**, or right-click a song on any page with a song list. Select several
+  songs to add them together, to one or more playlists. On an album page or
   album tile, including inside **Browse → Genres**, use **More → Add to playlist…** to add
-  the whole album to one existing iBroadcast playlist. Lite appends missing songs in disc
-  and track order. The playlist is up to date right away. Lite downloads the library again only
-  if something else in it changed or iBroadcast did not confirm the addition.
+  the whole album to one existing iBroadcast playlist. Lite appends missing songs in the
+  order of the list or, for an album, in disc and track order. The playlist is up to date
+  right away. Lite downloads the library again only if something else in it changed or
+  iBroadcast did not confirm the addition.
   The iBroadcast sign-in asks for library write access to add songs to playlists.
   Lite remembers the permission with your sign-in. If you already signed in with read access,
   approve playlist editing once when prompted. Turn playlist editing off in **Settings → Account**.
@@ -305,8 +316,11 @@ writable installation folder. Source checkouts can use Git to update.
 | ⌘L | Open or close Now playing |
 | ⌥⌘S | Show or hide the sidebar |
 | ⌘, | Open Settings from the library |
-| Esc | Close menus and Up next, clear the search or go back |
+| Esc | Close menus and Up next, clear the search or the selected songs, or go back |
 | ⌘[ / ⌘] | Back or forward through the pages you visited |
+| ⌘-click | Select or deselect one more song in a list |
+| ⇧-click, ⇧↑ / ⇧↓ | Select up to a song |
+| ⌘A | Select all songs in the list |
 | ⌘R | Reload the library |
 
 On Windows and Linux, use Ctrl instead of ⌘. On macOS, the Dock icon's menu

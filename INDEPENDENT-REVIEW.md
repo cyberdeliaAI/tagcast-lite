@@ -12,7 +12,7 @@ The three most important problems, now fixed:
 2. The Pause icon on the playing song in a list restarted the song and replaced the queue.
 3. The audio callback played a block of silence whenever it met another thread at the player state.
 
-The first three recommendations have been carried out since: a security update, protection against two copies running at once, and playlist changes without reloading the library.
+The first four recommendations have been carried out since: a security update, protection against two copies running at once, playlist changes without reloading the library, and selecting several songs at once.
 
 ## What I fixed
 
@@ -60,14 +60,14 @@ Severity is the effect on a listener. "Proven" means that a new test or check fa
 
 ## What I recommend next
 
-Ordered by priority. Only the first three have been done.
+Ordered by priority. Only the first four have been done.
 
 | # | Recommendation | Impact | Effort |
 | --- | --- | --- | --- |
 | 1 | **Done: merge [pull request 23](https://github.com/cyberdeliaAI/tagcast-lite/pull/23).** It fixes three RustSec advisories in `serde_json`, pins GitHub Actions and adds a weekly scan. | High | Small |
 | 2 | **Done: run one copy at a time.** Two copies shared one sign-in and one listening file. In a test, the second one to save wiped the other's new favourite, and with a server that replaces refresh tokens it lost its sign-in. A second start now shows the open window. | High | Medium |
 | 3 | **Done: do not reload the whole library after a playlist change.** Lite fetched and read everything again, and the next addition waited for it. Now it updates the playlist in its own copy. See the note below. | High for large libraries | Medium |
-| 4 | **Select several songs at once** for playlists and the queue. This is the unfinished half of issue 27. | High | Medium |
+| 4 | **Done: select several songs at once** for playlists and the queue. This was the unfinished half of issue 27. It works in every song list and on the Queue page. See the note below. | High | Medium |
 | 5 | **Skip a song that cannot be played**, with a message and a stop after about three in a row. Now one broken file stops the evening. This changes behaviour, so it is your call. | Medium | Small |
 | 6 | **Let people delete and rename saved mixes.** They can only be added. | Medium | Small |
 | 7 | **Linux: do not treat every ALSA error as a lost device.** The audio library also reports hiccups that it recovers from, and Lite then asks for **Reconnect**. Needs a Linux machine to verify. | Medium | Small |
@@ -84,6 +84,12 @@ Ordered by priority. Only the first three have been done.
 - iBroadcast's guide does not say whether a reported play also changes the modification time. If it does, Lite downloads the library again for the first addition after a play.
 
 I tried this in a scratch copy of the app with 30,000 made-up songs and a stand-in server on the same Mac. The next song could be added after less than 0.1 seconds. When the library had to be fetched again, it took almost 2 seconds, without any real network time.
+
+**Note on selecting several songs.** I tried this in the same kind of scratch copy, with 30,000 songs: ranges, single songs, the whole list, two playlists at once, and removing songs from a shuffled queue. Three choices to know about:
+
+- The short queue lists in **Up next** and **Now playing** still work one song at a time. The Queue page is the place for several.
+- A song that is in a playlist twice counts once in a selection. In the queue, each copy can be selected on its own.
+- There is no undo for removing songs from the queue, as before, so removing many at once deserves some care.
 
 ### Maintainability
 
@@ -109,7 +115,7 @@ These are proposals, not plans.
 ## How I checked
 
 - Read the code, documents, history, open issues and pull requests. Two assistants reviewed the interface files; I checked their findings in the code before acting on them.
-- Unit tests: 173 pass (158 before the review, 182 with the recommendations done since). One live sign-in test stays skipped, as before. Clippy and formatting are clean.
+- Unit tests: 173 pass (158 before the review, 194 with the recommendations done since). One live sign-in test stays skipped, as before. Clippy and formatting are clean.
 - Playback checks with synthetic audio pass, with two new cases: an outage that lasts, and a slow restart without byte ranges.
 - Ran a scratch copy of the app with a made-up library and silent audio, and looked at Songs, Up next, the session message, Settings and the format pill.
 

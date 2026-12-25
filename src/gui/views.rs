@@ -24,6 +24,7 @@ use super::{
         Catalog, DiscSection, GroupSummary, SongSort, count, format_length, format_time,
     },
     grid::{self, CoverSize},
+    picked::{self, Listed, Pick, Picked, Together},
     playlist_edit::{ADD_TO_PLAYLIST, Selection},
     quality_label,
     theme::{self, Icon, Size, clipped, paint_icon, regular, strong},
@@ -99,7 +100,9 @@ enum RowEvent {
     Album(usize),
     Artist(usize),
     Remove(usize),
-    Select(u64),
+    Pick(usize, Pick),
+    /// Something for all picked songs.
+    Together(Together),
     /// Star or unstar this song on this computer.
     Star(u64),
 }
@@ -216,6 +219,8 @@ struct RowState {
     current: bool,
     playing: bool,
     selected: bool,
+    /// The number of picked songs, if this is one of several.
+    several: Option<usize>,
     dim: bool,
     playlist_action: bool,
     favourite: Favourite,
@@ -437,6 +442,11 @@ fn row_menu(
     album: bool,
     events: &mut Vec<RowEvent>,
 ) {
+    if let Some(songs) = state.several {
+        let chosen = picked::menu(ui, songs, style.removable, state.playlist_action);
+        events.extend(chosen.map(RowEvent::Together));
+        return;
+    }
     ui.set_min_width(190.0);
     if ui.button("Play").clicked() {
         events.push(RowEvent::Play(row));
@@ -528,13 +538,16 @@ fn track_row(
         }
         egui::WidgetInfo::selected(egui::Role::Row, enabled, state.selected, name)
     });
+    pick_with_arrows(ui, &response, row, state.selected, events);
     if !ui.is_rect_visible(rect) {
         return;
     }
-    theme::focus_ring_inside(ui, &response, rect, CornerRadius::same(6));
     let more_id = id.with("more");
     let menu_open = egui::Popup::is_id_open(ui.ctx(), more_id);
     let hovered = ui.rect_contains_pointer(rect) || response.context_menu_opened() || menu_open;
+    // With ⌘ or Shift a click picks the row, also on a link or the play button.
+    let pick = Pick::with(ui.input(|input| input.modifiers));
+    let buttons = hovered && pick == Pick::Only;
     let cols = Columns::new(rect.left() + 8.0, rect.width() - 16.0, style, prefs);
     let painter = ui.painter().clone();
     let fill = if state.selected {
@@ -547,6 +560,7 @@ fn track_row(
         Color32::TRANSPARENT
     };
     painter.rect_filled(rect, CornerRadius::same(6), fill);
+    theme::focus_ring_inside(ui, &response, rect, CornerRadius::same(6));
     let y = rect.center().y;
     let font = regular(Size::BODY);
     let (text, muted) = if state.dim {
@@ -570,7 +584,7 @@ fn track_row(
     } else {
         (icon_rect, None)
     };
-    if hovered {
+    if buttons {
         let target = if cover { cover_rect } else { number_rect };
         let play = ui.interact(target, id.with("play"), Sense::click());
         let (icon, verb) = match (state.current, state.playing) {
@@ -664,7 +678,7 @@ fn track_row(
             muted,
             range.span(),
         );
-        if !enabled || !hovered {
+        if !enabled || !buttons {
             return false;
         }
         let response = ui.interact(shown.expand(2.0), id.with(key), Sense::click());
@@ -807,13 +821,80 @@ fn track_row(
 
     // egui reports Enter on the focused row as a click, like Space.
     let enter = response.has_focus() && ui.input(|input| input.key_pressed(egui::Key::Enter));
-    if response.double_clicked() || (enter && response.clicked()) {
+    if pick == Pick::Only && (response.double_clicked() || (enter && response.clicked())) {
         events.push(RowEvent::Play(row));
     } else if response.clicked() {
-        events.push(RowEvent::Select(track.id));
+        events.push(RowEvent::Pick(row, pick));
+        ui.data_mut(|data| data.insert_temp(Id::unique(CLICKED_ROW), id));
     }
     response
         .context_menu(|ui| row_menu(ui, row, track, style, &state, album_name.is_some(), events));
+}
+
+/// The song row that was clicked last. A click leaves keyboard focus alone, so
+/// Space still plays and pauses.
+const CLICKED_ROW: &str = "clicked-row";
+
+/// Shift with an up or down arrow moves focus to the next row and picks it too,
+/// from the focused row or else the clicked one.
+/// Call it for every row, in the order they are shown.
+fn pick_with_arrows(
+    ui: &Ui,
+    response: &egui::Response,
+    row: usize,
+    selected: bool,
+    events: &mut Vec<RowEvent>,
+) {
+    #[derive(Clone, Copy)]
+    struct Above {
+        pass: u64,
+        id: Id,
+        row: usize,
+        rect: Rect,
+        /// This row had focus, and the one after it takes over.
+        hands_over: bool,
+    }
+    if !ui.input(|input| input.modifiers.shift) {
+        return;
+    }
+    let move_to = |events: &mut Vec<RowEvent>, id: Id, row: usize, rect: Rect| {
+        ui.memory_mut(|memory| memory.request_focus(id));
+        events.push(RowEvent::Pick(row, Pick::Through));
+        // Long lists draw only what is on screen, and scroll a frame later: keep
+        // two more rows in view for the next steps.
+        let around = rect.expand2(vec2(0.0, 2.0 * ROW));
+        ui.scroll_to_rect_animation(around, None, egui::style::ScrollAnimation::none());
+    };
+    let slot = Id::unique("row-above");
+    let pass = ui.ctx().cumulative_pass_nr();
+    let above = ui
+        .data(|data| data.get_temp::<Above>(slot))
+        .filter(|above| above.pass == pass);
+    let mut hands_over = false;
+    if above.is_some_and(|above| above.hands_over) {
+        move_to(events, response.id, row, response.rect);
+    } else if response.has_focus()
+        || ui.memory(|memory| memory.focused().is_none())
+            && ui.data(|data| data.get_temp(Id::unique(CLICKED_ROW))) == Some(response.id)
+    {
+        let pressed = |key| ui.input_mut(|input| input.consume_key(egui::Modifiers::SHIFT, key));
+        hands_over = pressed(egui::Key::ArrowDown);
+        let up = !hands_over && pressed(egui::Key::ArrowUp);
+        if (hands_over || up) && !selected {
+            events.push(RowEvent::Pick(row, Pick::Only));
+        }
+        if up && let Some(above) = above {
+            move_to(events, above.id, above.row, above.rect);
+        }
+    }
+    let this = Above {
+        pass,
+        id: response.id,
+        row,
+        rect: response.rect,
+        hands_over,
+    };
+    ui.data_mut(|data| data.insert_temp(slot, this));
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -910,7 +991,7 @@ struct ListContext<'a> {
     local: &'a [u64],
     now: (Option<u64>, bool),
     playlist_actions: bool,
-    selected: Option<u64>,
+    picked: &'a Picked,
     filter: Option<&'a SongFilter>,
     reset_scroll: bool,
     /// Search results: rows from here on matched only through the album artist.
@@ -952,10 +1033,12 @@ fn list_entry(
                 .map(|image| image.0)
         })
         .flatten();
+    let selected = list.picked.contains(track.id);
     let state = RowState {
         current: list.now.0 == Some(track.id),
         playing: list.now.1,
-        selected: list.selected == Some(track.id),
+        selected,
+        several: list.picked.several().filter(|_| selected),
         dim: false,
         playlist_action: list.playlist_actions,
         favourite: favourite_of(catalog, list.local, track.id),
@@ -975,7 +1058,8 @@ struct ListOutput {
     end_in_view: bool,
 }
 
-/// A virtualised song table. Row events refer to positions in `rows`.
+/// A virtualised song table, with the bar for several picked songs under it.
+/// Row events refer to positions in `rows`.
 #[allow(clippy::too_many_arguments)]
 fn library_list(
     ui: &mut Ui,
@@ -987,6 +1071,8 @@ fn library_list(
     sort: Option<(SongSort, bool)>,
     events: &mut Vec<RowEvent>,
 ) -> ListOutput {
+    let chosen = picked::bar(ui, list.picked, false, list.playlist_actions);
+    events.extend(chosen.map(RowEvent::Together));
     let sorted = header_row(ui, style, sort, list.prefs);
     let prefs = *list.prefs;
     let positions = list.filter.and_then(SongFilter::positions);
@@ -1053,14 +1139,21 @@ fn short_list(
     });
 }
 
+/// `found` holds the rows that a search in the list leaves, while there is one.
 fn row_actions(
     catalog: &Catalog,
     rows: &[usize],
+    found: Option<&[usize]>,
     events: Vec<RowEvent>,
-    app_selected: &mut Option<u64>,
+    picked: &mut Picked,
     shuffle: Option<bool>,
     actions: &mut Vec<Action>,
 ) {
+    let list = Listed {
+        len: rows.len(),
+        found,
+        key: |row: usize| catalog.track(rows[row]).id,
+    };
     for event in events {
         match event {
             RowEvent::Toggle => actions.push(Action::TogglePlay),
@@ -1096,10 +1189,45 @@ fn row_actions(
                 actions.push(Action::OpenPlaylistEdit(Selection::Song(id)))
             }
             RowEvent::Remove(_) => {}
-            RowEvent::Select(id) => *app_selected = Some(id),
+            RowEvent::Pick(row, how) => picked.pick(how, row, &list),
+            RowEvent::Together(Together::Clear) => picked.clear(),
+            RowEvent::Together(choice) => {
+                let tracks = picked.rows(&list).into_iter().map(|row| rows[row]);
+                together(catalog, choice, tracks.collect(), shuffle, actions);
+            }
             RowEvent::Star(id) => actions.push(Action::ToggleFavouriteTrack(id)),
         }
     }
+    picked.settle(&list);
+}
+
+/// Does something with several songs from the library.
+fn together(
+    catalog: &Catalog,
+    choice: Together,
+    tracks: Vec<usize>,
+    shuffle: Option<bool>,
+    actions: &mut Vec<Action>,
+) {
+    if tracks.is_empty() {
+        return;
+    }
+    actions.push(match choice {
+        Together::Play => Action::Play {
+            tracks,
+            start: None,
+            shuffle,
+        },
+        Together::Next | Together::Enqueue => Action::Enqueue {
+            tracks,
+            next: choice == Together::Next,
+        },
+        Together::AddToPlaylist => {
+            let songs = tracks.iter().map(|&index| catalog.track(index).id);
+            Action::OpenPlaylistEdit(Selection::songs(songs.collect()))
+        }
+        Together::Remove | Together::Clear => return,
+    });
 }
 
 // ---- album grid -----------------------------------------------------------
@@ -3922,7 +4050,7 @@ impl App {
                             )
                             .clicked()
                             {
-                                actions.push(Action::QueueRemove(start + index));
+                                actions.push(Action::QueueRemove(vec![start + index]));
                             }
                         } else if track.seconds > 0.0 {
                             ui.painter().text(
@@ -3950,7 +4078,7 @@ impl App {
                             actions.push(Action::QueueJump(start + index));
                         }
                         if keys.is_some_and(|k| k.1) {
-                            actions.push(Action::QueueRemove(start + index));
+                            actions.push(Action::QueueRemove(vec![start + index]));
                         }
                         let response = if dragging.is_some() {
                             response.on_hover_cursor(CursorIcon::Grabbing)
@@ -3964,7 +4092,7 @@ impl App {
                                 actions.push(Action::QueueJump(start + index));
                             }
                             if ui.button("Remove from Up next").clicked() {
-                                actions.push(Action::QueueRemove(start + index));
+                                actions.push(Action::QueueRemove(vec![start + index]));
                             }
                         });
                     }
@@ -4012,6 +4140,7 @@ impl App {
 
     fn collection_page(&mut self, ui: &mut Ui, group: Collection, actions: &mut Vec<Action>) {
         let catalog = self.catalog.as_ref().unwrap();
+        let playlist_actions = self.playlist_action_available();
         let now = self.now();
         if group == Collection::Favourites {
             let id = ui.make_persistent_id("favourite-artists-tab");
@@ -4129,13 +4258,13 @@ impl App {
                 ui,
                 "collection",
                 ListContext {
-                    playlist_actions: false,
+                    playlist_actions,
                     catalog,
                     art: &mut self.art,
                     prefs: &mut self.settings.columns,
                     local: &self.listening.tracks,
                     now,
-                    selected: self.selected,
+                    picked: &self.picked,
                     filter: None,
                     reset_scroll: false,
                     via_from: None,
@@ -4147,13 +4276,20 @@ impl App {
                 &mut events,
             );
         });
-        row_actions(catalog, &rows, events, &mut self.selected, None, actions);
+        row_actions(
+            catalog,
+            &rows,
+            None,
+            events,
+            &mut self.picked,
+            None,
+            actions,
+        );
     }
 
     fn songs_page(&mut self, ui: &mut Ui, actions: &mut Vec<Action>) {
         let (sort, descending) = self.song_sort;
         let now = self.now();
-        let selected = self.selected;
         let playlist_actions = self.playlist_action_available();
         let catalog = self.catalog.as_mut().unwrap();
         let (order, seconds) = catalog.filtered_song_order(sort, descending, &self.songs_query);
@@ -4210,7 +4346,7 @@ impl App {
                 prefs: &mut self.settings.columns,
                 local: &self.listening.tracks,
                 now,
-                selected,
+                picked: &self.picked,
                 filter: None,
                 reset_scroll: search.changed(),
                 via_from: None,
@@ -4230,7 +4366,15 @@ impl App {
                 (key, key == SongSort::Added)
             };
         }
-        row_actions(catalog, &order, events, &mut self.selected, None, actions);
+        row_actions(
+            catalog,
+            &order,
+            None,
+            events,
+            &mut self.picked,
+            None,
+            actions,
+        );
     }
 
     fn new_mix_page(&mut self, ui: &mut Ui, actions: &mut Vec<Action>) {
@@ -4277,7 +4421,7 @@ impl App {
                 prefs: &mut self.settings.columns,
                 local: &self.listening.tracks,
                 now,
-                selected: self.selected,
+                picked: &self.picked,
                 filter: None,
                 reset_scroll: false,
                 via_from: None,
@@ -4295,7 +4439,7 @@ impl App {
             None,
             &mut events,
         );
-        row_actions(catalog, rows, events, &mut self.selected, None, actions);
+        row_actions(catalog, rows, None, events, &mut self.picked, None, actions);
     }
 
     /// The start page: recent albums and ways into the library.
@@ -4721,7 +4865,6 @@ impl App {
     fn album_page(&mut self, ui: &mut Ui, id: u64, actions: &mut Vec<Action>) {
         let colors = theme::colors(ui.ctx());
         let now = self.now();
-        let selected = self.selected;
         let tile_context = TileContext {
             playing_album: self.playing_album(),
             playlist_actions: self.playlist_action_available(),
@@ -4889,6 +5032,8 @@ impl App {
         }
         let mut events = Vec::new();
         let mut tiles = Vec::new();
+        let chosen = picked::bar(ui, &self.picked, false, tile_context.playlist_actions);
+        events.extend(chosen.map(RowEvent::Together));
         egui::ScrollArea::vertical()
             .id_salt(("album-body", album.id))
             .auto_shrink([false, false])
@@ -4908,7 +5053,7 @@ impl App {
                             prefs,
                             local,
                             now,
-                            selected,
+                            picked: &self.picked,
                             filter: None,
                             reset_scroll: false,
                             via_from: None,
@@ -4981,8 +5126,9 @@ impl App {
         row_actions(
             catalog,
             rows,
+            None,
             events,
-            &mut self.selected,
+            &mut self.picked,
             (album.discs.len() > 1).then_some(false),
             actions,
         );
@@ -5095,13 +5241,13 @@ impl App {
                 ui,
                 "artist-songs",
                 ListContext {
-                    playlist_actions: false,
+                    playlist_actions: tile_context.playlist_actions,
                     catalog,
                     art: &mut self.art,
                     prefs: &mut self.settings.columns,
                     local: &self.listening.tracks,
                     now,
-                    selected: self.selected,
+                    picked: &self.picked,
                     filter: Some(&self.song_filter),
                     reset_scroll: false,
                     via_from: None,
@@ -5119,7 +5265,15 @@ impl App {
                 None,
                 &mut events,
             );
-            row_actions(catalog, rows, events, &mut self.selected, None, actions);
+            row_actions(
+                catalog,
+                rows,
+                self.song_filter.positions(),
+                events,
+                &mut self.picked,
+                None,
+                actions,
+            );
             return;
         }
         let reset = album_sort_controls(
@@ -5242,7 +5396,7 @@ impl App {
 
     fn playlist_page(&mut self, ui: &mut Ui, index: usize, actions: &mut Vec<Action>) {
         let now = self.now();
-        let selected = self.selected;
+        let playlist_actions = self.playlist_action_available();
         let catalog = self.catalog.as_mut().unwrap();
         let Some(detail) = catalog.playlist_detail(index) else {
             let Some(playlist) = catalog.library.playlists.get(index) else {
@@ -5321,13 +5475,13 @@ impl App {
                 ui,
                 "playlist",
                 ListContext {
-                    playlist_actions: false,
+                    playlist_actions,
                     catalog,
                     art: &mut self.art,
                     prefs: &mut self.settings.columns,
                     local: &self.listening.tracks,
                     now,
-                    selected,
+                    picked: &self.picked,
                     filter: Some(&self.song_filter),
                     reset_scroll: false,
                     via_from: None,
@@ -5339,7 +5493,15 @@ impl App {
                 &mut events,
             )
         });
-        row_actions(catalog, rows, events, &mut self.selected, None, actions);
+        row_actions(
+            catalog,
+            rows,
+            self.song_filter.positions(),
+            events,
+            &mut self.picked,
+            None,
+            actions,
+        );
     }
 
     fn queue_page(&mut self, ui: &mut Ui, actions: &mut Vec<Action>) {
@@ -5388,14 +5550,17 @@ impl App {
             added: false,
             removable: true,
         };
+        let playlist_actions = self.playlist_action_available();
+        let mut events = Vec::new();
+        let chosen = picked::bar(ui, &self.picked, true, playlist_actions);
+        events.extend(chosen.map(RowEvent::Together));
         header_row(ui, style, None, &mut self.settings.columns);
         let prefs = self.settings.columns;
         let local = &self.listening.tracks;
         ui.add_space(4.0);
-        let mut events = Vec::new();
         let current = self.queue.current;
         let catalog = self.catalog.as_ref();
-        let selected = self.selected;
+        let several = self.picked.several();
         let items = &self.queue.items;
         let mut scroll = egui::ScrollArea::vertical()
             .id_salt("queue")
@@ -5412,12 +5577,16 @@ impl App {
             scroll.show_rows(ui, ROW, items.len(), |ui, range| {
                 for row in range {
                     let entry = &items[row];
+                    // Double-clicking a song picks it too; then it shows as playing.
+                    let selected = self.picked.contains(entry.uid)
+                        && (several.is_some() || current != Some(row));
                     let state = RowState {
                         current: current == Some(row),
                         playing,
-                        selected: selected == Some(entry.track.id) && current != Some(row),
+                        selected,
+                        several: several.filter(|_| selected),
                         dim: current.is_some_and(|c| row < c),
-                        playlist_action: false,
+                        playlist_action: playlist_actions,
                         favourite: catalog
                             .map_or(Favourite::No, |c| favourite_of(c, local, entry.track.id)),
                         cover: None,
@@ -5442,15 +5611,32 @@ impl App {
             })
         });
         self.queue_scroll.offset = drawn.inner.state.clamped_offset().y;
+        let list = Listed {
+            len: self.queue.len(),
+            found: None,
+            key: |row: usize| self.queue.items[row].uid,
+        };
         for event in events {
             match event {
                 RowEvent::Toggle => actions.push(Action::TogglePlay),
                 RowEvent::Play(row) => actions.push(Action::QueueJump(row)),
-                RowEvent::Remove(row) => actions.push(Action::QueueRemove(row)),
+                RowEvent::Remove(row) => actions.push(Action::QueueRemove(vec![row])),
                 RowEvent::AddToPlaylist(id) => {
                     actions.push(Action::OpenPlaylistEdit(Selection::Song(id)))
                 }
-                RowEvent::Select(id) => self.selected = Some(id),
+                RowEvent::Pick(row, how) => self.picked.pick(how, row, &list),
+                RowEvent::Together(Together::Clear) => self.picked.clear(),
+                RowEvent::Together(Together::Remove) => {
+                    actions.push(Action::QueueRemove(self.picked.rows(&list)));
+                }
+                RowEvent::Together(choice) => {
+                    if let Some(c) = catalog {
+                        let rows = self.picked.rows(&list).into_iter();
+                        let tracks =
+                            rows.filter_map(|row| c.track_index(self.queue.items[row].track.id));
+                        together(c, choice, tracks.collect(), None, actions);
+                    }
+                }
                 RowEvent::Star(id) => actions.push(Action::ToggleFavouriteTrack(id)),
                 RowEvent::Album(row) => {
                     if let Some(album) =
@@ -5479,11 +5665,11 @@ impl App {
                 }
             }
         }
+        self.picked.settle(&list);
     }
 
     fn search_page(&mut self, ui: &mut Ui, actions: &mut Vec<Action>) {
         let now = self.now();
-        let selected = self.selected;
         let tile_context = TileContext {
             playing_album: self.playing_album(),
             playlist_actions: self.playlist_action_available(),
@@ -5556,9 +5742,18 @@ impl App {
             added: false,
             removable: false,
         };
+        // The rows this tab shows: the first songs, all of them or none.
+        const FIRST: [usize; 4] = [0, 1, 2, 3];
+        let found = match self.search_tab {
+            SearchTab::All => Some(&FIRST[..results.tracks.len().min(FIRST.len())]),
+            SearchTab::Songs => None,
+            _ => Some(&FIRST[..0]),
+        };
         match self.search_tab {
             SearchTab::All => {
                 let mut tab = None;
+                let chosen = picked::bar(ui, &self.picked, false, tile_context.playlist_actions);
+                events.extend(chosen.map(RowEvent::Together));
                 egui::ScrollArea::vertical()
                     .id_salt(("search", &query))
                     .auto_shrink([false, false])
@@ -5579,18 +5774,23 @@ impl App {
                                 if results.tracks.is_empty() {
                                     return;
                                 }
-                                if search_heading(ui, "Songs", None, results.tracks.len() > 4) {
+                                if search_heading(
+                                    ui,
+                                    "Songs",
+                                    None,
+                                    results.tracks.len() > FIRST.len(),
+                                ) {
                                     *tab = Some(SearchTab::Songs);
                                 }
-                                let shown = results.tracks.len().min(4);
+                                let shown = results.tracks.len().min(FIRST.len());
                                 let mut list = ListContext {
-                                    playlist_actions: false,
+                                    playlist_actions: tile_context.playlist_actions,
                                     catalog,
                                     art,
                                     prefs,
                                     local: &self.listening.tracks,
                                     now,
-                                    selected,
+                                    picked: &self.picked,
                                     filter: None,
                                     reset_scroll: false,
                                     via_from: Some(results.via_album_artist),
@@ -5771,13 +5971,13 @@ impl App {
                     ui,
                     "search-songs",
                     ListContext {
-                        playlist_actions: false,
+                        playlist_actions: tile_context.playlist_actions,
                         catalog,
                         art: &mut self.art,
                         prefs: &mut self.settings.columns,
                         local: &self.listening.tracks,
                         now,
-                        selected,
+                        picked: &self.picked,
                         filter: None,
                         reset_scroll: false,
                         via_from: Some(results.via_album_artist),
@@ -5811,8 +6011,9 @@ impl App {
         row_actions(
             catalog,
             &results.tracks,
+            found,
             events,
-            &mut self.selected,
+            &mut self.picked,
             None,
             actions,
         );
@@ -7631,6 +7832,8 @@ mod row_tests {
         labels: Vec<(String, Rect)>,
         focus: Option<String>,
         events: Vec<RowEvent>,
+        /// The filled and outlined boxes, from back to front.
+        boxes: Vec<egui::epaint::RectShape>,
     }
 
     impl Frame {
@@ -7648,6 +7851,7 @@ mod row_tests {
         columns: ColumnPrefs,
         playing: bool,
         starred: Option<usize>,
+        picked: Vec<usize>,
     }
 
     impl Rows {
@@ -7660,10 +7864,20 @@ mod row_tests {
                 columns: ColumnPrefs::default(),
                 playing,
                 starred: None,
+                picked: Vec::new(),
             }
         }
 
         fn frame(&mut self, events: Vec<egui::Event>) -> Frame {
+            self.frame_with(egui::Modifiers::NONE, events)
+        }
+
+        fn frame_with(
+            &mut self,
+            modifiers: egui::Modifiers,
+            mut events: Vec<egui::Event>,
+        ) -> Frame {
+            events.insert(0, egui::Event::ModifiersChanged(modifiers));
             let raw = egui::RawInput {
                 screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(900.0, 300.0))),
                 events,
@@ -7690,9 +7904,11 @@ mod row_tests {
                     let state = RowState {
                         current: row == 1,
                         playing: self.playing,
-                        selected: false,
+                        selected: self.picked.contains(&row),
+                        several: (self.picked.len() > 1 && self.picked.contains(&row))
+                            .then_some(self.picked.len()),
                         dim: false,
-                        playlist_action: false,
+                        playlist_action: true,
                         favourite: if self.starred == Some(row) {
                             Favourite::Local
                         } else {
@@ -7736,6 +7952,14 @@ mod row_tests {
                     })
                     .collect(),
                 events: row_events,
+                boxes: output
+                    .shapes
+                    .into_iter()
+                    .filter_map(|entry| match entry.shape {
+                        egui::Shape::Rect(shape) => Some(shape),
+                        _ => None,
+                    })
+                    .collect(),
             }
         }
 
@@ -7754,15 +7978,24 @@ mod row_tests {
         }
 
         fn click(&mut self, pos: egui::Pos2, button: egui::PointerButton) -> Frame {
-            self.frame(vec![egui::Event::PointerMoved(pos)]);
+            self.click_with(egui::Modifiers::NONE, pos, button)
+        }
+
+        fn click_with(
+            &mut self,
+            modifiers: egui::Modifiers,
+            pos: egui::Pos2,
+            button: egui::PointerButton,
+        ) -> Frame {
+            self.frame_with(modifiers, vec![egui::Event::PointerMoved(pos)]);
             let [down, up] = [true, false].map(|pressed| egui::Event::PointerButton {
                 pos,
                 button,
                 pressed,
-                modifiers: egui::Modifiers::NONE,
+                modifiers,
             });
-            self.frame(vec![down]);
-            let clicked = self.frame(vec![up]);
+            self.frame_with(modifiers, vec![down]);
+            let clicked = self.frame_with(modifiers, vec![up]);
             Frame {
                 events: clicked.events,
                 ..self.frame(Vec::new())
@@ -7831,7 +8064,7 @@ mod row_tests {
         rows.tab_to("Three, An Artist");
         assert_eq!(
             rows.press(egui::Key::Space).events,
-            [RowEvent::Select(3)],
+            [RowEvent::Pick(2, Pick::Only)],
             "Space selects"
         );
         assert_eq!(rows.press(egui::Key::Enter).events, [RowEvent::Play(2)]);
@@ -7842,6 +8075,290 @@ mod row_tests {
         let closed = rows.press(egui::Key::Escape);
         assert!(closed.find("Play next").is_none());
         assert_eq!(closed.focus.as_deref(), Some("More"));
+    }
+
+    #[test]
+    fn command_and_shift_clicks_pick_songs_also_on_links_and_buttons() {
+        let left = egui::PointerButton::Primary;
+        let mut rows = Rows::new(true);
+        let row = rows.frame(Vec::new()).find("One, An Artist").unwrap();
+        let hovered = rows.frame(vec![egui::Event::PointerMoved(row.center())]);
+        let play = hovered.find("Play One").unwrap().center();
+        // The artist's name starts where the title column ends.
+        let artist = (0..row.width() as usize)
+            .map(|x| pos2(row.left() + x as f32, row.center().y - 2.0))
+            .step_by(20)
+            .find(|pos| rows.click(*pos, left).events == [RowEvent::Artist(0)])
+            .expect("the artist is a link");
+        for pos in [play, artist, row.center()] {
+            for (modifiers, how) in [
+                (egui::Modifiers::COMMAND, Pick::Toggle),
+                (egui::Modifiers::SHIFT, Pick::Through),
+            ] {
+                // A pause, so that the next two clicks count as a double-click.
+                for _ in 0..40 {
+                    rows.frame(Vec::new());
+                }
+                // It does not play the song.
+                for _ in 0..2 {
+                    let clicked = rows.click_with(modifiers, pos, left);
+                    assert_eq!(clicked.events, [RowEvent::Pick(0, how)]);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn shift_and_an_arrow_pick_the_next_song_along() {
+        let mut rows = Rows::new(true);
+        rows.tab_to("One, An Artist");
+        let press = |rows: &mut Rows, key| {
+            let modifiers = egui::Modifiers::SHIFT;
+            let pressed = egui::Event::Key {
+                key,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers,
+            };
+            let events = rows.frame_with(modifiers, vec![pressed]).events;
+            let next = rows.frame_with(modifiers, Vec::new());
+            assert!(next.events.is_empty(), "one row at a time");
+            (events, next.focus)
+        };
+        let (only, through) = (
+            |row| RowEvent::Pick(row, Pick::Only),
+            |row| RowEvent::Pick(row, Pick::Through),
+        );
+        let (events, focus) = press(&mut rows, egui::Key::ArrowDown);
+        assert_eq!(events, [only(0), through(1)]);
+        assert_eq!(focus.as_deref(), Some(PLAYING));
+        rows.picked = vec![0, 1];
+        let (events, focus) = press(&mut rows, egui::Key::ArrowDown);
+        assert_eq!(events, [through(2)]);
+        assert_eq!(focus.as_deref(), Some("Three, An Artist"));
+        rows.picked = vec![0, 1, 2];
+        assert!(
+            press(&mut rows, egui::Key::ArrowDown).0.is_empty(),
+            "the end"
+        );
+        assert_eq!(press(&mut rows, egui::Key::ArrowUp).0, [through(1)]);
+        assert_eq!(press(&mut rows, egui::Key::ArrowUp).0, [through(0)]);
+        let (events, focus) = press(&mut rows, egui::Key::ArrowUp);
+        assert!(events.is_empty());
+        assert_eq!(focus.as_deref(), Some("One, An Artist"), "not the header");
+        // An arrow alone only moves focus.
+        assert!(rows.press(egui::Key::ArrowDown).events.is_empty());
+
+        // A click does not take focus, but the arrows go on from there.
+        let mut rows = Rows::new(true);
+        let row = rows.frame(Vec::new()).find("Three, An Artist").unwrap();
+        let title = pos2(row.left() + 60.0, row.center().y);
+        let clicked = rows.click(title, egui::PointerButton::Primary);
+        assert_eq!((clicked.events, clicked.focus), (vec![only(2)], None));
+        rows.picked = vec![2];
+        let (events, focus) = press(&mut rows, egui::Key::ArrowUp);
+        assert_eq!(events, [through(1)]);
+        assert_eq!(focus.as_deref(), Some(PLAYING));
+    }
+
+    #[test]
+    fn picking_with_arrows_scrolls_through_a_long_list() {
+        let ids = 1..=200_u64;
+        let library = serde_json::json!({"library": {
+            "artists": {},
+            "albums": {"10": {"name": "Album", "artist_id": 0, "tracks": ids.clone().collect::<Vec<_>>()}},
+            "tracks": ids.map(|id| (id.to_string(), serde_json::json!({
+                "title": format!("Song {id}"), "album_id": 10,
+                "track": id, "file": format!("/128/a/{id}"),
+            }))).collect::<serde_json::Map<_, _>>(),
+        }});
+        let library = tagcast_player::account::Library::parse(&library).unwrap();
+        let catalog = Catalog::with_ignore_the(library, false);
+        // A search in the list leaves every second song.
+        let rows: Vec<usize> = (0..200).collect();
+        let filter = SongFilter {
+            query: "song".into(),
+            matches: rows.iter().copied().step_by(2).collect(),
+            ..Default::default()
+        };
+        let ctx = egui::Context::default();
+        theme::install(&ctx);
+        let mut art = Artwork::new(ctx.clone());
+        let mut columns = ColumnPrefs::default();
+        let mut picked = Picked::default();
+        let mut frame = |modifiers, key: Option<egui::Key>| {
+            let mut events = vec![egui::Event::ModifiersChanged(modifiers)];
+            events.extend(key.map(|key| egui::Event::Key {
+                key,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers,
+            }));
+            let raw = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(900.0, 300.0))),
+                events,
+                ..Default::default()
+            };
+            let mut output = ctx.run_ui(raw, |ui| {
+                let mut events = Vec::new();
+                let context = ListContext {
+                    catalog: &catalog,
+                    art: &mut art,
+                    prefs: &mut columns,
+                    local: &[],
+                    now: (None, false),
+                    playlist_actions: true,
+                    picked: &picked,
+                    filter: Some(&filter),
+                    reset_scroll: false,
+                    via_from: None,
+                };
+                let style = ListStyle {
+                    number: Number::Index,
+                    artist: true,
+                    album: true,
+                    year: false,
+                    added: false,
+                    removable: false,
+                };
+                library_list(ui, "long", context, &rows, &[], style, None, &mut events);
+                picked.next_frame();
+                let found = filter.positions();
+                row_actions(
+                    &catalog,
+                    &rows,
+                    found,
+                    events,
+                    &mut picked,
+                    None,
+                    &mut Vec::new(),
+                );
+            });
+            output.textures_delta.clear();
+            let list = Listed {
+                len: rows.len(),
+                found: None,
+                key: |row: usize| catalog.track(rows[row]).id,
+            };
+            picked.rows(&list)
+        };
+        let shift = egui::Modifiers::SHIFT;
+        // The first song comes after the buttons in the header.
+        for _ in 0..20 {
+            if !frame(shift, Some(egui::Key::ArrowDown)).is_empty() {
+                break;
+            }
+            frame(egui::Modifiers::NONE, Some(egui::Key::Tab));
+        }
+        for _ in 1..30 {
+            frame(shift, Some(egui::Key::ArrowDown));
+        }
+        let picked: Vec<usize> = (0..=60).step_by(2).collect();
+        assert_eq!(frame(shift, None), picked);
+        for _ in 0..25 {
+            frame(shift, Some(egui::Key::ArrowUp));
+        }
+        assert_eq!(frame(shift, None), picked[..=5]);
+    }
+
+    #[test]
+    fn the_menu_of_a_picked_song_is_for_all_of_them() {
+        let right = egui::PointerButton::Secondary;
+        let mut rows = Rows::new(true);
+        rows.picked = vec![0, 2];
+        let row = rows.frame(Vec::new()).find("One, An Artist").unwrap();
+        let menu = rows.click(row.center(), right);
+        assert!(menu.find("Go to artist").is_none());
+        let item = menu.find("Add 2 songs to playlist…").unwrap();
+        let clicked = rows.click(item.center(), egui::PointerButton::Primary);
+        assert_eq!(
+            clicked.events,
+            [RowEvent::Together(Together::AddToPlaylist)]
+        );
+        // The menu of another song is only for that one.
+        let other = rows.frame(Vec::new()).find(PLAYING).unwrap();
+        let menu = rows.click(other.center(), right);
+        assert!(menu.find("Go to artist").is_some());
+        assert!(menu.find("Add to queue").is_some());
+    }
+
+    #[test]
+    fn picked_songs_are_queued_in_list_order_without_hidden_ones() {
+        let library = serde_json::json!({"library": {
+            "artists": {"1": {"name": "An Artist"}},
+            "albums": {"10": {"name": "Album", "artist_id": 1, "tracks": [1, 2, 3, 4]}},
+            "tracks": (1..=4).map(|id| (id.to_string(), serde_json::json!({
+                "title": format!("Song {id}"), "artist_id": 1, "album_id": 10,
+                "track": id, "file": format!("/128/a/{id}"),
+            }))).collect::<serde_json::Map<_, _>>(),
+        }});
+        let library = tagcast_player::account::Library::parse(&library).unwrap();
+        let catalog = Catalog::with_ignore_the(library, false);
+        let id = |index: usize| catalog.track(index).id;
+        let rows = [3, 2, 1, 0];
+        let mut picked = Picked::default();
+        let mut apply = |found: Option<&[usize]>, events| {
+            let mut actions = Vec::new();
+            row_actions(
+                &catalog,
+                &rows,
+                found,
+                events,
+                &mut picked,
+                None,
+                &mut actions,
+            );
+            actions
+        };
+        let pick = |row, how| RowEvent::Pick(row, how);
+        let picks = vec![
+            pick(3, Pick::Only),
+            pick(0, Pick::Toggle),
+            pick(1, Pick::Toggle),
+        ];
+        assert!(apply(None, picks).is_empty());
+        let queued = apply(None, vec![RowEvent::Together(Together::Next)]);
+        let [Action::Enqueue { tracks, next: true }] = &queued[..] else {
+            panic!("one action for all songs");
+        };
+        assert_eq!(tracks, &[3, 2, 0]);
+        let search: &[usize] = &[1, 2, 3];
+        let added = apply(
+            Some(search),
+            vec![RowEvent::Together(Together::AddToPlaylist)],
+        );
+        let [Action::OpenPlaylistEdit(selection)] = &added[..] else {
+            panic!("one action for all songs");
+        };
+        assert_eq!(selection, &Selection::Songs(vec![id(2), id(0)]));
+        let one = apply(
+            Some(&[0]),
+            vec![RowEvent::Together(Together::AddToPlaylist)],
+        );
+        let [Action::OpenPlaylistEdit(selection)] = &one[..] else {
+            panic!("one action");
+        };
+        assert_eq!(selection, &Selection::Song(id(3)));
+        assert!(apply(Some(&[]), vec![RowEvent::Together(Together::Play)]).is_empty());
+        apply(None, vec![RowEvent::Together(Together::Clear)]);
+        assert!(!picked.contains(id(3)));
+    }
+
+    #[test]
+    fn the_focus_ring_shows_on_a_picked_song() {
+        let mut rows = Rows::new(true);
+        rows.tab_to("One, An Artist");
+        rows.picked = vec![0];
+        let frame = rows.frame(Vec::new());
+        let row = frame.find("One, An Artist").unwrap();
+        let colors = theme::colors(&rows.ctx);
+        let on_row = |shape: &&egui::epaint::RectShape| shape.rect == row;
+        let boxes: Vec<_> = frame.boxes.iter().filter(on_row).collect();
+        let fill = boxes.iter().position(|b| b.fill == colors.surface_hi);
+        let ring = boxes.iter().position(|b| b.stroke.width == 2.0);
+        assert!(fill.is_some() && fill < ring, "the ring is on top");
     }
 
     #[test]
