@@ -1,4 +1,9 @@
-# Tagcast Lite
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/banner-dark.svg">
+    <img src="assets/banner-light.svg" width="800" alt="Tagcast Lite: Just press play. Put on a favourite album, queue the next one and follow the lyrics.">
+  </picture>
+</p>
 
 <p align="center"><b>Lightweight desktop player for iBroadcast.</b></p>
 <p align="center">
