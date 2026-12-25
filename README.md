@@ -1,7 +1,7 @@
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="assets/banner-dark.svg">
-    <img src="assets/banner-light.svg" width="800" alt="Tagcast Lite: Just press play. Put on a favourite album, queue the next one and follow the lyrics.">
+    <img src="assets/banner-light.svg" width="840" alt="Tagcast Lite: Just press play. Put on a favourite album, queue the next one and follow the lyrics.">
   </picture>
 </p>
 
@@ -425,12 +425,12 @@ The script signs the app ad hoc. Set `CODESIGN_IDENTITY` to your Developer ID
 Application identity to sign it with that instead.
 
 The Native builds workflow builds and packages Apple Silicon, Intel macOS, Windows
-x64 and Linux x64. Pull requests and manual runs validate the packages. Pushing a
-version tag matching `Cargo.toml` signs and notarizes the macOS apps and publishes
-all four archives and their checksums as a GitHub Release. The macOS release
-job uses the repository's `CSC_LINK` (a base64-encoded Developer ID Application
-PKCS#12), `CSC_KEY_PASSWORD`, `APPLE_ID`, `APPLE_APP_SPECIFIC_PASSWORD` and
-`APPLE_TEAM_ID` secrets.
+x64 and Linux x64. Pull requests and manual runs validate the packages. Changes to
+only texts or README images are not built. Pushing a version tag matching
+`Cargo.toml` signs and notarizes the macOS apps and publishes all four archives and
+their checksums as a GitHub Release. The macOS release job uses the repository's
+`CSC_LINK` (a base64-encoded Developer ID Application PKCS#12), `CSC_KEY_PASSWORD`,
+`APPLE_ID`, `APPLE_APP_SPECIFIC_PASSWORD` and `APPLE_TEAM_ID` secrets.
 
 On Linux install the ALSA, D-Bus, OpenSSL, XKB and OpenGL development libraries.
 Linux stores credentials in a private file under
