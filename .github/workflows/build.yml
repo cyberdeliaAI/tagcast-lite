@@ -7,7 +7,16 @@ on:
       - main
     tags:
       - 'v[0-9]+.[0-9]+.[0-9]+'
+    # Texts and README images do not change the app. Tags are always built.
+    paths-ignore:
+      - '**.md'
+      - 'docs/**'
+      - 'assets/*.svg'
   pull_request:
+    paths-ignore:
+      - '**.md'
+      - 'docs/**'
+      - 'assets/*.svg'
   workflow_dispatch:
     inputs:
       release_tag:
