@@ -4037,7 +4037,7 @@ dependencies = [
 
 [[package]]
 name = "tagcast-player"
-version = "0.8.2"
+version = "0.9.0"
 dependencies = [
  "chrono",
  "cpal",
