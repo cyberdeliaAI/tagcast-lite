@@ -305,7 +305,7 @@ impl App {
                 });
                 theme::cover(ui.painter(), cover, texture, 6);
                 // The cover opens and closes Now playing.
-                let open = self.now_open;
+                let open = self.account.now_open;
                 let toggle = ui.interact(cover, Id::unique("np-cover"), Sense::click());
                 toggle.widget_info(|| {
                     egui::WidgetInfo::selected(egui::Role::Button, true, open, "Now playing")
@@ -659,7 +659,7 @@ impl App {
         let queue_rect =
             Rect::from_center_size(pos2(mute_rect.left() - 22.0, vy), Vec2::splat(30.0));
         let mut child = ui.new_child(UiBuilder::new().max_rect(queue_rect));
-        let on_queue = self.page == Page::Queue || self.settings.queue_panel;
+        let on_queue = self.account.page == Page::Queue || self.settings.queue_panel;
         if on_queue {
             ui.painter()
                 .rect_filled(queue_rect, CornerRadius::same(8), colors.surface_hi);
@@ -684,7 +684,7 @@ impl App {
             egui::WidgetInfo::selected(egui::Role::Button, true, on_queue, "Up next")
         });
         if queue_button.clicked() {
-            actions.push(if self.page == Page::Queue {
+            actions.push(if self.account.page == Page::Queue {
                 Action::Back
             } else {
                 Action::ToggleQueuePanel

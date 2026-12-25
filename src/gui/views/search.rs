@@ -240,14 +240,14 @@ impl App {
         };
         let role = self.artist_role();
         let catalog = self.catalog.as_ref().unwrap();
-        let query = self.query.trim().to_owned();
-        let results = match &self.search {
+        let query = self.account.query.trim().to_owned();
+        let results = match &self.account.search {
             Some((q, results)) if *q == query => results.clone(),
             _ => {
                 let results = Arc::new(catalog.search(&query));
-                self.search = Some((query.clone(), results.clone()));
-                self.search_tab = SearchTab::All;
-                self.search_shown = catalog::SEARCH_SONGS;
+                self.account.search = Some((query.clone(), results.clone()));
+                self.account.search_tab = SearchTab::All;
+                self.account.search_shown = catalog::SEARCH_SONGS;
                 results
             }
         };
@@ -279,15 +279,15 @@ impl App {
         ui.horizontal(|ui| {
             for (tab, label, found) in tabs {
                 // A kind with no matches has no tab, so every tab shows its count.
-                if found == Some(0) && self.search_tab != tab {
+                if found == Some(0) && self.account.search_tab != tab {
                     continue;
                 }
                 let label = match found {
                     Some(found) => format!("{label}  {}", catalog::count(found, "", "").trim()),
                     None => label.to_owned(),
                 };
-                if theme::chip(ui, &label, self.search_tab == tab).clicked() {
-                    self.search_tab = tab;
+                if theme::chip(ui, &label, self.account.search_tab == tab).clicked() {
+                    self.account.search_tab = tab;
                 }
             }
         });
@@ -307,15 +307,20 @@ impl App {
         };
         // The rows this tab shows: the first songs, all of them or none.
         const FIRST: [usize; 4] = [0, 1, 2, 3];
-        let found = match self.search_tab {
+        let found = match self.account.search_tab {
             SearchTab::All => Some(&FIRST[..results.tracks.len().min(FIRST.len())]),
             SearchTab::Songs => None,
             _ => Some(&FIRST[..0]),
         };
-        match self.search_tab {
+        match self.account.search_tab {
             SearchTab::All => {
                 let mut tab = None;
-                let chosen = picked::bar(ui, &self.picked, false, tile_context.playlist_actions);
+                let chosen = picked::bar(
+                    ui,
+                    &self.account.picked,
+                    false,
+                    tile_context.playlist_actions,
+                );
                 events.extend(chosen.map(RowEvent::Together));
                 egui::ScrollArea::vertical()
                     .id_salt(("search", &query))
@@ -353,7 +358,7 @@ impl App {
                                     prefs,
                                     local: &self.listening.tracks,
                                     now,
-                                    picked: &self.picked,
+                                    picked: &self.account.picked,
                                     filter: None,
                                     reset_scroll: false,
                                     via_from: Some(results.via_album_artist),
@@ -485,7 +490,7 @@ impl App {
                         ui.add_space(24.0);
                     });
                 if let Some(tab) = tab {
-                    self.search_tab = tab;
+                    self.account.search_tab = tab;
                 }
             }
             SearchTab::Artists if results.artists.is_empty() => empty(ui, "artists"),
@@ -529,7 +534,11 @@ impl App {
                 });
                 ui.add_space(8.0);
                 // Draws more songs whenever the end of the list comes into view.
-                let shown = self.search_shown.min(results.tracks.len());
+                let shown = self
+                    .account
+                    .search_shown
+                    .max(catalog::SEARCH_SONGS)
+                    .min(results.tracks.len());
                 let output = library_list(
                     ui,
                     "search-songs",
@@ -540,7 +549,7 @@ impl App {
                         prefs: &mut self.settings.columns,
                         local: &self.listening.tracks,
                         now,
-                        picked: &self.picked,
+                        picked: &self.account.picked,
                         filter: None,
                         reset_scroll: false,
                         via_from: Some(results.via_album_artist),
@@ -552,7 +561,7 @@ impl App {
                     &mut events,
                 );
                 if output.end_in_view && shown < results.tracks.len() {
-                    self.search_shown = shown + catalog::SEARCH_SONGS;
+                    self.account.search_shown = shown + catalog::SEARCH_SONGS;
                     ui.ctx().request_repaint();
                 }
             }
@@ -576,7 +585,7 @@ impl App {
             &results.tracks,
             found,
             events,
-            &mut self.picked,
+            &mut self.account.picked,
             None,
             actions,
         );

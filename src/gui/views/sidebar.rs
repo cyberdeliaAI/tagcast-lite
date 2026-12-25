@@ -373,18 +373,18 @@ impl App {
     fn search_field(&mut self, ui: &mut Ui, actions: &mut Vec<Action>) {
         // The query shows only while displaying its results. Typing on
         // another page starts a new search.
-        let searching = self.page == Page::Search;
+        let searching = self.account.page == Page::Search;
         let text = if searching {
-            &mut self.query
+            &mut self.account.query
         } else {
-            &mut self.search_draft
+            &mut self.account.search_draft
         };
         let focus = std::mem::take(&mut self.search_focus);
         if library_search_input(ui, text, searching, focus) {
-            if searching && self.query.trim().is_empty() {
+            if searching && self.account.query.trim().is_empty() {
                 actions.push(Action::Back);
-            } else if !searching && !self.search_draft.trim().is_empty() {
-                self.query = std::mem::take(&mut self.search_draft);
+            } else if !searching && !self.account.search_draft.trim().is_empty() {
+                self.account.query = std::mem::take(&mut self.account.search_draft);
                 actions.push(Action::Go(Page::Search));
             }
         }
@@ -394,15 +394,16 @@ impl App {
     fn nav_groups(&self, ui: &mut Ui, actions: &mut Vec<Action>) {
         let catalog = self.catalog.as_ref();
         let compilations = Page::BrowseAlbums(BrowseGroup::Compilations);
-        let page = if matches!(self.page, Page::Album(_))
+        let page = if matches!(self.account.page, Page::Album(_))
             && self
+                .account
                 .history
                 .last()
                 .is_some_and(|visit| !visit.now_open && visit.page == compilations)
         {
             &compilations
         } else {
-            &self.page
+            &self.account.page
         };
         let role = self.artist_role();
         let library = [
@@ -466,7 +467,7 @@ impl App {
                     Some(Icon::Home),
                     "Home",
                     None,
-                    *page == Page::Home && !self.now_open,
+                    *page == Page::Home && !self.account.now_open,
                 )
                 .clicked()
             {
@@ -478,8 +479,8 @@ impl App {
                 } else {
                     Icon::BarsStill
                 };
-                if nav_item(ui, Some(icon), "Now playing", None, self.now_open).clicked()
-                    && !self.now_open
+                if nav_item(ui, Some(icon), "Now playing", None, self.account.now_open).clicked()
+                    && !self.account.now_open
                 {
                     actions.push(Action::ToggleNowPlaying);
                 }
@@ -494,7 +495,8 @@ impl App {
                     )
                     || (target == Page::Browse
                         && matches!(page, Page::BrowseAlbums(group) if *group != BrowseGroup::Compilations));
-                if nav_item(ui, Some(icon), label, n, selected && !self.now_open).clicked() {
+                if nav_item(ui, Some(icon), label, n, selected && !self.account.now_open).clicked()
+                {
                     actions.push(Action::Show(target));
                 }
             }
@@ -679,14 +681,14 @@ impl App {
             }
             x += 34.0;
         }
-        let can_go_back = self.now_open || !self.history.is_empty();
-        let tip = if self.now_open {
+        let can_go_back = self.account.now_open || !self.account.history.is_empty();
+        let tip = if self.account.now_open {
             "Back to library (Esc)"
         } else {
             "Back (Esc)"
         };
         if toolbar_button(ui, pos2(x, y), Icon::Back, "Back", tip, can_go_back, false).clicked() {
-            actions.push(if self.now_open {
+            actions.push(if self.account.now_open {
                 Action::ToggleNowPlaying
             } else {
                 Action::Back
@@ -708,7 +710,7 @@ impl App {
                 "Now playing",
                 tip,
                 true,
-                self.now_open,
+                self.account.now_open,
             )
             .clicked()
             {
@@ -731,7 +733,7 @@ impl App {
     /// The saved library still opens when iBroadcast refuses the session, but
     /// nothing plays or updates until the user signs in again.
     pub(in crate::gui) fn session_ended(&self, ui: &mut Ui, actions: &mut Vec<Action>) {
-        let refused = self.library_error == Some(Failure::Auth)
+        let refused = self.account.library_error == Some(Failure::Auth)
             || self.player.output.snapshot().phase == Phase::Failed(Failure::Auth);
         if self.catalog.is_none() || !refused {
             return;

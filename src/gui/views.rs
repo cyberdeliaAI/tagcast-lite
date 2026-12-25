@@ -482,7 +482,7 @@ impl App {
 
     pub(super) fn main(&mut self, ui: &mut Ui, actions: &mut Vec<Action>) {
         if self.catalog.is_none() {
-            match &self.library_error {
+            match &self.account.library_error {
                 Some(error) => {
                     let auth = *error == Failure::Auth;
                     centered_message(ui, false, "Could not load your library", &error.to_string());
@@ -511,7 +511,7 @@ impl App {
             return;
         }
         if matches!(
-            self.page,
+            self.account.page,
             Page::Album(_)
                 | Page::Artist(..)
                 | Page::Playlist(_)
@@ -520,7 +520,7 @@ impl App {
                 | Page::NewMix
                 | Page::Mix(_)
         ) {
-            if let Some(origin) = self.history.last() {
+            if let Some(origin) = self.account.history.last() {
                 let label = if origin.now_open {
                     "Now playing".to_owned()
                 } else {
@@ -530,14 +530,16 @@ impl App {
                     actions.push(Action::Back);
                 }
                 ui.add_space(4.0);
-            } else if matches!(self.page, Page::Album(_)) && ui.link("‹  Albums").clicked() {
+            } else if matches!(self.account.page, Page::Album(_)) && ui.link("‹  Albums").clicked()
+            {
                 actions.push(Action::Show(Page::Albums));
-            } else if matches!(self.page, Page::Playlist(_)) && ui.link("‹  Playlists").clicked()
+            } else if matches!(self.account.page, Page::Playlist(_))
+                && ui.link("‹  Playlists").clicked()
             {
                 actions.push(Action::Show(Page::Playlists));
             }
         }
-        match self.page.clone() {
+        match self.account.page.clone() {
             Page::Background(subject) => {
                 self.discovery
                     .background(ui, &subject, self.settings.background_info, actions)

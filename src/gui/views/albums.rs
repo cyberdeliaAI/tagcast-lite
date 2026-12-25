@@ -176,7 +176,7 @@ impl App {
         };
         let catalog = self.catalog.as_mut().unwrap();
         let selected = group.map(|group| {
-            let selected = &mut self.browse.album_rows;
+            let selected = &mut self.account.browse.album_rows;
             if selected.as_ref().is_none_or(|rows| &rows.group != group) {
                 *selected = Some(BrowseAlbumRows {
                     group: group.clone(),
@@ -247,7 +247,7 @@ impl App {
                             RichText::new("Upload dates and album ratings need a library update")
                                 .color(colors.warn),
                         );
-                        if let Some(error) = &self.library_error {
+                        if let Some(error) = &self.account.library_error {
                             status.on_hover_text(error.to_string());
                         }
                         if ui.button("Reload library").clicked() {
@@ -467,7 +467,12 @@ impl App {
         }
         let mut events = Vec::new();
         let mut tiles = Vec::new();
-        let chosen = picked::bar(ui, &self.picked, false, tile_context.playlist_actions);
+        let chosen = picked::bar(
+            ui,
+            &self.account.picked,
+            false,
+            tile_context.playlist_actions,
+        );
         events.extend(chosen.map(RowEvent::Together));
         egui::ScrollArea::vertical()
             .id_salt(("album-body", album.id))
@@ -488,7 +493,7 @@ impl App {
                             prefs,
                             local,
                             now,
-                            picked: &self.picked,
+                            picked: &self.account.picked,
                             filter: None,
                             reset_scroll: false,
                             via_from: None,
@@ -563,7 +568,7 @@ impl App {
             rows,
             None,
             events,
-            &mut self.picked,
+            &mut self.account.picked,
             (album.discs.len() > 1).then_some(false),
             actions,
         );

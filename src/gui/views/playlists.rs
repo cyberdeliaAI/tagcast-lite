@@ -245,7 +245,7 @@ impl App {
             let width = ui.available_width();
             query_changed = theme::search_field(
                 ui,
-                &mut self.playlists_query,
+                &mut self.account.playlists_query,
                 "Search playlists",
                 "playlists-query",
                 (width - 144.0).clamp(120.0, 480.0),
@@ -258,7 +258,7 @@ impl App {
                 &[(false, "Grid"), (true, "List")],
             );
         });
-        let query = fold(&self.playlists_query);
+        let query = fold(&self.account.playlists_query);
         let words: Vec<_> = query.split_whitespace().collect();
         let matches: Vec<_> = catalog
             .library
@@ -386,7 +386,7 @@ impl App {
         let mut events = Vec::new();
         // Each playlist keeps its own scroll position.
         ui.push_id(playlist.id, |ui| {
-            self.song_filter.show(
+            self.account.song_filter.show(
                 ui,
                 ui.make_persistent_id((&catalog.library.owner, "playlist-query")),
                 "Search this playlist by title, artist or album",
@@ -403,8 +403,8 @@ impl App {
                     prefs: &mut self.settings.columns,
                     local: &self.listening.tracks,
                     now,
-                    picked: &self.picked,
-                    filter: Some(&self.song_filter),
+                    picked: &self.account.picked,
+                    filter: Some(&self.account.song_filter),
                     reset_scroll: false,
                     via_from: None,
                 },
@@ -418,9 +418,9 @@ impl App {
         row_actions(
             catalog,
             rows,
-            self.song_filter.positions(),
+            self.account.song_filter.positions(),
             events,
-            &mut self.picked,
+            &mut self.account.picked,
             None,
             actions,
         );

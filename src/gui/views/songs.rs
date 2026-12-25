@@ -55,6 +55,7 @@ impl App {
             }
         }
         if self
+            .account
             .collection_rows
             .as_ref()
             .is_none_or(|(active, _)| *active != group)
@@ -100,9 +101,9 @@ impl App {
                 rows.sort_unstable();
                 rows.dedup();
             }
-            self.collection_rows = Some((group.clone(), Arc::new(rows)));
+            self.account.collection_rows = Some((group.clone(), Arc::new(rows)));
         }
-        let rows = self.collection_rows.as_ref().unwrap().1.clone();
+        let rows = self.account.collection_rows.as_ref().unwrap().1.clone();
         let title = match group {
             Collection::Favourites => "Favourites",
             Collection::Recent => "Recently played",
@@ -134,7 +135,7 @@ impl App {
                     prefs: &mut self.settings.columns,
                     local: &self.listening.tracks,
                     now,
-                    picked: &self.picked,
+                    picked: &self.account.picked,
                     filter: None,
                     reset_scroll: false,
                     via_from: None,
@@ -151,7 +152,7 @@ impl App {
             &rows,
             None,
             events,
-            &mut self.picked,
+            &mut self.account.picked,
             None,
             actions,
         );
@@ -162,14 +163,15 @@ impl App {
         let now = self.now();
         let playlist_actions = self.playlist_action_available();
         let catalog = self.catalog.as_mut().unwrap();
-        let (order, seconds) = catalog.filtered_song_order(sort, descending, &self.songs_query);
+        let (order, seconds) =
+            catalog.filtered_song_order(sort, descending, &self.account.songs_query);
         let subtitle = format!(
             "{} · {}",
             count(order.len(), "song", "songs"),
             format_length(seconds)
         );
         page_header(ui, "Songs", &subtitle, |ui| {
-            if self.songs_query.trim().is_empty() {
+            if self.account.songs_query.trim().is_empty() {
                 play_buttons_reversed(ui, &order, actions);
             } else {
                 let count = count(order.len(), "song", "songs");
@@ -179,7 +181,7 @@ impl App {
         });
         let search = theme::search_field(
             ui,
-            &mut self.songs_query,
+            &mut self.account.songs_query,
             "Search songs by title, artist or album",
             "songs-query",
             ui.available_width().min(480.0),
@@ -187,13 +189,13 @@ impl App {
         let order = if search.changed() {
             ui.ctx().request_repaint();
             catalog
-                .filtered_song_order(sort, descending, &self.songs_query)
+                .filtered_song_order(sort, descending, &self.account.songs_query)
                 .0
         } else {
             order
         };
         ui.add_space(8.0);
-        if order.is_empty() && !self.songs_query.trim().is_empty() {
+        if order.is_empty() && !self.account.songs_query.trim().is_empty() {
             centered_message(ui, false, "No songs match your search", "");
             return;
         }
@@ -216,7 +218,7 @@ impl App {
                 prefs: &mut self.settings.columns,
                 local: &self.listening.tracks,
                 now,
-                picked: &self.picked,
+                picked: &self.account.picked,
                 filter: None,
                 reset_scroll: search.changed(),
                 via_from: None,
@@ -241,7 +243,7 @@ impl App {
             &order,
             None,
             events,
-            &mut self.picked,
+            &mut self.account.picked,
             None,
             actions,
         );
@@ -250,9 +252,11 @@ impl App {
     pub(in crate::gui) fn new_mix_page(&mut self, ui: &mut Ui, actions: &mut Vec<Action>) {
         page_header(ui, "New mix", "", |_| {});
         if self.mixes_available()
-            && let Some(mix) =
-                self.mix_draft
-                    .show(ui, self.catalog.as_ref().unwrap(), &self.listening.mixes)
+            && let Some(mix) = self.account.mix_draft.show(
+                ui,
+                self.catalog.as_ref().unwrap(),
+                &self.listening.mixes,
+            )
         {
             actions.push(Action::SaveMix(mix));
         }
@@ -267,6 +271,7 @@ impl App {
         let playlist_actions = self.playlist_action_available();
         let catalog = self.catalog.as_mut().unwrap();
         let rows = self
+            .account
             .mix_rows
             .get_or_insert_with(|| Arc::new(mix.matching_tracks(catalog)));
         page_header(ui, name, &count(rows.len(), "song", "songs"), |ui| {
@@ -291,7 +296,7 @@ impl App {
                 prefs: &mut self.settings.columns,
                 local: &self.listening.tracks,
                 now,
-                picked: &self.picked,
+                picked: &self.account.picked,
                 filter: None,
                 reset_scroll: false,
                 via_from: None,
@@ -309,6 +314,14 @@ impl App {
             None,
             &mut events,
         );
-        row_actions(catalog, rows, None, events, &mut self.picked, None, actions);
+        row_actions(
+            catalog,
+            rows,
+            None,
+            events,
+            &mut self.account.picked,
+            None,
+            actions,
+        );
     }
 }

@@ -413,7 +413,7 @@ impl App {
         };
         let playlist_actions = self.playlist_action_available();
         let mut events = Vec::new();
-        let chosen = picked::bar(ui, &self.picked, true, playlist_actions);
+        let chosen = picked::bar(ui, &self.account.picked, true, playlist_actions);
         events.extend(chosen.map(RowEvent::Together));
         header_row(ui, style, None, &mut self.settings.columns);
         let prefs = self.settings.columns;
@@ -421,7 +421,7 @@ impl App {
         ui.add_space(4.0);
         let current = self.queue.current;
         let catalog = self.catalog.as_ref();
-        let several = self.picked.several();
+        let several = self.account.picked.several();
         let items = &self.queue.items;
         let mut scroll = egui::ScrollArea::vertical()
             .id_salt("queue")
@@ -439,7 +439,7 @@ impl App {
                 for row in range {
                     let entry = &items[row];
                     // Double-clicking a song picks it too; then it shows as playing.
-                    let selected = self.picked.contains(entry.uid)
+                    let selected = self.account.picked.contains(entry.uid)
                         && (several.is_some() || current != Some(row));
                     let state = RowState {
                         current: current == Some(row),
@@ -485,14 +485,14 @@ impl App {
                 RowEvent::AddToPlaylist(id) => {
                     actions.push(Action::OpenPlaylistEdit(Selection::Song(id)))
                 }
-                RowEvent::Pick(row, how) => self.picked.pick(how, row, &list),
-                RowEvent::Together(Together::Clear) => self.picked.clear(),
+                RowEvent::Pick(row, how) => self.account.picked.pick(how, row, &list),
+                RowEvent::Together(Together::Clear) => self.account.picked.clear(),
                 RowEvent::Together(Together::Remove) => {
-                    actions.push(Action::QueueRemove(self.picked.rows(&list)));
+                    actions.push(Action::QueueRemove(self.account.picked.rows(&list)));
                 }
                 RowEvent::Together(choice) => {
                     if let Some(c) = catalog {
-                        let rows = self.picked.rows(&list).into_iter();
+                        let rows = self.account.picked.rows(&list).into_iter();
                         let tracks =
                             rows.filter_map(|row| c.track_index(self.queue.items[row].track.id));
                         together(c, choice, tracks.collect(), None, actions);
@@ -526,6 +526,6 @@ impl App {
                 }
             }
         }
-        self.picked.settle(&list);
+        self.account.picked.settle(&list);
     }
 }

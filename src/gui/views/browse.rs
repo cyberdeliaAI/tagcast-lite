@@ -87,7 +87,7 @@ fn group_card(ui: &mut Ui, rect: Rect, group: &GroupSummary, share: Option<f32>)
 impl App {
     pub(in crate::gui) fn browse_page(&mut self, ui: &mut Ui, actions: &mut Vec<Action>) {
         let can_mix = self.mixes_available();
-        let browse = &mut self.browse;
+        let browse = &mut self.account.browse;
         let previous = browse.kind;
         let header = header_slot(ui);
         ui.horizontal(|ui| {

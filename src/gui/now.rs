@@ -48,10 +48,14 @@ impl SleepChoice {
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Default)]
 pub(super) enum SleepTimer {
+    #[default]
     Off,
-    Timed { minutes: u8, at: Instant },
+    Timed {
+        minutes: u8,
+        at: Instant,
+    },
     Album(u64),
 }
 
@@ -291,8 +295,10 @@ impl App {
     pub(super) fn now_view(&mut self, ui: &mut Ui, actions: &mut Vec<Action>) {
         now_header(
             ui,
-            self.queue.current.map(|_| self.sleep_timer.choice()),
-            self.radio.is_some(),
+            self.queue
+                .current
+                .map(|_| self.account.sleep_timer.choice()),
+            self.account.radio.is_some(),
             actions,
         );
         let Some((track, album_name)) = self.now_track(ui.ctx()) else {

@@ -250,7 +250,7 @@ impl App {
         actions: &mut Vec<Action>,
     ) {
         let catalog = self.catalog.as_ref().unwrap();
-        let browser = &mut self.artist_browsers[role as usize];
+        let browser = &mut self.account.artist_browsers[role as usize];
         let artist_sort = match role {
             ArtistRole::Album => &mut self.settings.artist_sort,
             ArtistRole::Track => &mut self.settings.track_artist_sort,
@@ -471,7 +471,7 @@ impl App {
         }
         if tab == artist::Tab::Songs {
             let rows = &credits.tracks;
-            self.song_filter.show(
+            self.account.song_filter.show(
                 ui,
                 ui.make_persistent_id((&catalog.library.owner, "artist-query")),
                 "Search this artist’s songs",
@@ -489,8 +489,8 @@ impl App {
                     prefs: &mut self.settings.columns,
                     local: &self.listening.tracks,
                     now,
-                    picked: &self.picked,
-                    filter: Some(&self.song_filter),
+                    picked: &self.account.picked,
+                    filter: Some(&self.account.song_filter),
                     reset_scroll: false,
                     via_from: None,
                 },
@@ -510,9 +510,9 @@ impl App {
             row_actions(
                 catalog,
                 rows,
-                self.song_filter.positions(),
+                self.account.song_filter.positions(),
                 events,
-                &mut self.picked,
+                &mut self.account.picked,
                 None,
                 actions,
             );

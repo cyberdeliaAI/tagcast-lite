@@ -159,6 +159,7 @@ impl App {
         let recommended = catalog.home_recommendation(&recent, false);
         let albums = catalog.albums.len();
         let picks = self
+            .account
             .home_picks
             .get_or_insert_with(|| catalog.random_albums(SHELF_ALBUMS));
         picks.retain(|&album| album < albums);
@@ -298,7 +299,7 @@ impl App {
             actions.push(Action::Go(Page::Albums));
         }
         if reshuffle {
-            self.home_picks = None;
+            self.account.home_picks = None;
             ui.ctx().request_repaint();
         }
         if refresh {

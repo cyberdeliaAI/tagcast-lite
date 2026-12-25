@@ -521,9 +521,10 @@ impl Settings {
     }
 }
 
-#[derive(Clone, PartialEq, Debug)]
+#[derive(Clone, Default, PartialEq, Debug)]
 pub enum Page {
     /// The start page for browsing and rediscovering the library.
+    #[default]
     Home,
     NewMix,
     Mix(String),
@@ -772,6 +773,43 @@ enum Stage {
     Ready,
 }
 
+/// What belongs to the account that is open: where you are in its library, what
+/// you searched and picked there, and what follows from listening to it. It is
+/// replaced as a whole, so that nothing of it can turn up in the next account.
+#[derive(Default)]
+struct AccountState {
+    library_error: Option<Failure>,
+    radio: Option<radio::Radio>,
+    sleep_timer: now::SleepTimer,
+    resume_after_album: Option<u64>,
+    /// The Now playing view covers the page.
+    now_open: bool,
+    browse: Browse,
+    artist_browsers: [ArtistBrowser; 2],
+    song_filter: views::SongFilter,
+    songs_query: String,
+    playlists_query: String,
+    collection_rows: Option<(Collection, Arc<Vec<usize>>)>,
+    mix_draft: mixes::Draft,
+    mix_rows: Option<Arc<Vec<usize>>>,
+    /// The random albums on Home, kept until Shuffle again or a new library.
+    home_picks: Option<Vec<usize>>,
+    ordered_album: bool,
+    page: Page,
+    history: Vec<Visit>,
+    /// Pages left with Back, most recent last. Following a link clears it.
+    forward: Vec<Visit>,
+    query: String,
+    /// What the sidebar search field shows while search results are not on screen.
+    search_draft: String,
+    search: Option<(String, Arc<SearchResults>)>,
+    search_tab: views::SearchTab,
+    /// How many songs the search Songs tab draws so far.
+    search_shown: usize,
+    /// The highlighted songs in the list on the page.
+    picked: picked::Picked,
+}
+
 pub struct App {
     updates: updates::Updates,
     restart: Arc<AtomicBool>,
@@ -795,20 +833,15 @@ pub struct App {
     stage: Stage,
     source: Option<Source>,
     catalog: Option<Catalog>,
+    account: AccountState,
     loading: Option<CancellationToken>,
-    library_error: Option<Failure>,
     player: Player,
     _stream: Option<cpal::Stream>,
     audio_error: Option<String>,
     queue: Queue,
-    radio: Option<radio::Radio>,
-    sleep_timer: now::SleepTimer,
-    resume_after_album: Option<u64>,
     queue_scroll: queue_scroll::QueueScroll,
     /// Up next is open over the page because the window is too narrow to dock it.
     queue_overlay: bool,
-    /// The Now playing view covers the page.
-    now_open: bool,
     now: now::NowState,
     playlists: playlist_edit::Panel,
     /// Audio outputs to choose from in Settings.
@@ -822,36 +855,12 @@ pub struct App {
     listening_dirty: Option<Instant>,
     media: Option<media::Media>,
     media_attempted: bool,
-    browse: Browse,
-    artist_browsers: [ArtistBrowser; 2],
     discovery: discovery::Panel,
-    song_filter: views::SongFilter,
-    songs_query: String,
-    playlists_query: String,
     playlists_list_view: bool,
-    collection_rows: Option<(Collection, Arc<Vec<usize>>)>,
-    mix_draft: mixes::Draft,
-    mix_rows: Option<Arc<Vec<usize>>>,
-    /// The random albums on Home, kept until Shuffle again or a new library.
-    home_picks: Option<Vec<usize>>,
     ending_handled: bool,
-    ordered_album: bool,
     settings: Settings,
-    page: Page,
-    history: Vec<Visit>,
-    /// Pages left with Back, most recent last. Following a link clears it.
-    forward: Vec<Visit>,
-    query: String,
-    /// What the sidebar search field shows while search results are not on screen.
-    search_draft: String,
-    search: Option<(String, Arc<SearchResults>)>,
     search_focus: bool,
-    search_tab: views::SearchTab,
-    /// How many songs the search Songs tab draws so far.
-    search_shown: usize,
     song_sort: (SongSort, bool),
-    /// The highlighted songs in the list on the page.
-    picked: picked::Picked,
     art: Artwork,
     ibroadcast_badge: Option<egui::TextureHandle>,
     /// A requested position, shown until playback reaches it.
@@ -924,18 +933,14 @@ impl App {
             stage: Stage::Ready,
             source: None,
             catalog: None,
+            account: AccountState::default(),
             loading: None,
-            library_error: None,
             player,
             _stream: stream,
             audio_error,
             queue: Queue::default(),
-            radio: None,
-            sleep_timer: now::SleepTimer::Off,
-            resume_after_album: None,
             queue_scroll: Default::default(),
             queue_overlay: false,
-            now_open: false,
             now: now::NowState::new(),
             playlists: Default::default(),
             devices: Vec::new(),
@@ -947,31 +952,12 @@ impl App {
             listening_dirty: None,
             media: None,
             media_attempted: false,
-            browse: Browse::default(),
-            artist_browsers: Default::default(),
             discovery: Default::default(),
-            song_filter: Default::default(),
-            songs_query: String::new(),
-            playlists_query: String::new(),
             playlists_list_view: false,
-            collection_rows: None,
-            mix_draft: Default::default(),
-            mix_rows: None,
-            home_picks: None,
             ending_handled: false,
-            ordered_album: false,
             settings,
-            page: Page::Home,
-            history: Vec::new(),
-            forward: Vec::new(),
-            query: String::new(),
-            search_draft: String::new(),
-            search: None,
             search_focus: false,
-            search_tab: views::SearchTab::All,
-            search_shown: catalog::SEARCH_SONGS,
             song_sort: (SongSort::Artist, false),
-            picked: Default::default(),
             art: Artwork::new(cc.egui_ctx.clone()),
             ibroadcast_badge,
             seeking: None,
@@ -1014,7 +1000,8 @@ impl App {
             .and_then(|bytes| serde_json::from_slice(&bytes).ok())
             .and_then(|value| tagcast_player::account::Library::parse(&value).ok());
         let Some(mut library) = library else {
-            self.library_error = Some(Failure::Invalid("The fixture library is unreadable"));
+            self.account.library_error =
+                Some(Failure::Invalid("The fixture library is unreadable"));
             self.stage = Stage::Ready;
             return true;
         };
@@ -1044,8 +1031,8 @@ impl App {
         self.stage = Stage::Ready;
         // For previews of the search page.
         if let Ok(query) = std::env::var("TAGCAST_PLAYER_FIXTURE_QUERY") {
-            self.query = query;
-            self.page = Page::Search;
+            self.account.query = query;
+            self.account.page = Page::Search;
         }
         true
     }
@@ -1117,50 +1104,35 @@ impl App {
     }
 
     fn sign_out(&mut self) {
-        self.play_reporter.cancel();
-        self.play_reporter.new_play();
-        self.now.close_lyrics_focus(&self.ctx);
-        self.now = now::NowState::new();
-        self.now_open = false;
-        self.playlists.reset();
-        self.flush_listening();
-        self.listening_owner.clear();
-        self.listening = listening::Listening::default();
-        self.mix_draft = Default::default();
-        self.mix_rows = None;
+        self.leave_account();
         self.session.close();
-        self.browse = Browse::default();
-        self.artist_browsers = Default::default();
         if let Some(stop) = self.loading.take() {
             stop.cancel();
         }
-        self.player.stop();
-        self.queue.clear();
-        self.radio = None;
-        self.sleep_timer = now::SleepTimer::Off;
-        self.resume_after_album = None;
-        self.queue_scroll.resume();
-        self.now.queue_scroll.resume();
-        self.ordered_album = false;
-        self.song_filter = Default::default();
-        self.songs_query.clear();
-        self.playlists_query.clear();
-        self.discovery.reset();
         self.catalog = None;
         self.source = None;
-        self.library_error = None;
-        self.search = None;
-        self.query.clear();
-        self.history.clear();
-        self.forward.clear();
-        self.page = Page::Home;
-        self.home_picks = None;
-        self.picked.clear();
-        self.art.clear();
         if let Err(error) = logout(self.client_id.clone()) {
             self.notify(error.to_string());
         }
         self.connect();
+    }
+
+    /// Saves what the open account listened to and starts afresh for the next.
+    fn leave_account(&mut self) {
+        self.play_reporter.cancel();
+        self.play_reporter.new_play();
+        self.flush_listening();
+        self.listening_owner.clear();
+        self.listening = listening::Listening::default();
+        self.player.stop();
+        self.queue.clear();
+        self.queue_scroll.resume();
+        self.now.close_lyrics_focus(&self.ctx);
+        self.now = now::NowState::new();
+        self.playlists.reset();
+        self.discovery.reset();
+        self.art.clear();
+        self.account = AccountState::default();
     }
 
     fn handle(&mut self, generation: u64, message: Message) {
@@ -1207,14 +1179,14 @@ impl App {
                             catalog.library.premium = premium;
                             catalog.library.username = username;
                         }
-                        self.library_error = None;
+                        self.account.library_error = None;
                     }
                     Err(Failure::Cancelled) => {}
                     Err(failure) => {
                         if self.catalog.is_some() {
                             self.notify(failure.to_string());
                         }
-                        self.library_error = Some(failure);
+                        self.account.library_error = Some(failure);
                     }
                 }
             }
@@ -1237,7 +1209,7 @@ impl App {
             return self.load_library(true);
         }
         // The filter on the open playlist page may match the added songs too.
-        self.song_filter = Default::default();
+        self.account.song_filter = Default::default();
         let (account, library) = (account.clone(), catalog.library.clone());
         thread::spawn(move || account.save_library(&library));
     }
@@ -1280,16 +1252,16 @@ impl App {
             // The library may have changed while it was being sorted.
             return self.resort();
         }
-        self.search = None;
-        self.collection_rows = None;
-        self.mix_rows = None;
-        self.home_picks = None;
-        self.browse.rows = None;
-        self.browse.album_rows = None;
-        for browser in &mut self.artist_browsers {
+        self.account.search = None;
+        self.account.collection_rows = None;
+        self.account.mix_rows = None;
+        self.account.home_picks = None;
+        self.account.browse.rows = None;
+        self.account.browse.album_rows = None;
+        for browser in &mut self.account.artist_browsers {
             browser.rows = None;
         }
-        self.song_filter = Default::default();
+        self.account.song_filter = Default::default();
         self.discovery.reset();
         self.catalog = Some(catalog);
     }
@@ -1300,31 +1272,20 @@ impl App {
             .as_ref()
             .is_some_and(|old| old.library.owner == catalog.library.owner);
         if same_owner {
-            self.radio = self
+            self.account.radio = self
+                .account
                 .radio
                 .take()
                 .and_then(|radio| radio.keep(|id| catalog.track_index(id).is_some()));
         } else if self.catalog.is_some() {
-            self.playlists.reset();
-            self.flush_listening();
-            self.art.clear();
-            self.player.stop();
-            self.queue.clear();
-            self.radio = None;
-            self.sleep_timer = now::SleepTimer::Off;
-            self.resume_after_album = None;
-            self.queue_scroll.resume();
-            self.now.queue_scroll.resume();
-            self.ordered_album = false;
-            self.browse = Browse::default();
-            self.artist_browsers = Default::default();
+            self.leave_account();
         }
         let new_owner = self.listening_owner != catalog.library.owner;
         if new_owner {
             if let Some(Source::Account(account)) = &self.source {
                 self.playlists.activate(account, &catalog.library.owner);
             }
-            self.mix_draft = Default::default();
+            self.account.mix_draft = Default::default();
             self.play_reporter.cancel();
             self.play_reporter.new_play();
             self.flush_listening();
@@ -1341,12 +1302,12 @@ impl App {
         }
         let old = self.catalog.as_ref().filter(|_| same_owner);
         let refreshed = |page: &Page| refreshed_page(page, old, &catalog, &self.listening.mixes);
-        let page = refreshed(&self.page).unwrap_or(match self.page {
+        let page = refreshed(&self.account.page).unwrap_or(match self.account.page {
             Page::Playlist(_) => Page::Playlists,
             _ => Page::Home,
         });
         // A refresh can also follow a playlist edit, so Back must survive it.
-        let [history, forward] = [&self.history, &self.forward].map(|visits| {
+        let [history, forward] = [&self.account.history, &self.account.forward].map(|visits| {
             visits
                 .iter()
                 .filter(|_| same_owner)
@@ -1358,26 +1319,26 @@ impl App {
                 })
                 .collect()
         });
-        self.page = page;
-        self.history = history;
-        self.forward = forward;
-        self.search = None;
-        self.collection_rows = None;
-        self.mix_rows = None;
-        self.home_picks = None;
-        self.browse.rows = None;
-        self.browse.album_rows = None;
-        for browser in &mut self.artist_browsers {
+        self.account.page = page;
+        self.account.history = history;
+        self.account.forward = forward;
+        self.account.search = None;
+        self.account.collection_rows = None;
+        self.account.mix_rows = None;
+        self.account.home_picks = None;
+        self.account.browse.rows = None;
+        self.account.browse.album_rows = None;
+        for browser in &mut self.account.artist_browsers {
             browser.rows = None;
         }
-        self.library_error = None;
+        self.account.library_error = None;
         if self.catalog.is_some() {
             self.notify(format!(
                 "Library updated: {}",
                 catalog::count(catalog.library.tracks.len(), "song", "songs")
             ));
         }
-        self.song_filter = Default::default();
+        self.account.song_filter = Default::default();
         self.discovery.reset();
         if let Some(entry) = self.queue.current_entry()
             && let Some(index) = catalog.track_index(entry.track.id)
@@ -1457,7 +1418,7 @@ impl App {
     fn update_gapless(&self) {
         let next = (|| {
             if !self.settings.gapless
-                || !self.ordered_album
+                || !self.account.ordered_album
                 || self.seeking.is_some()
                 || self.settings.shuffle
                 || self.settings.repeat == Repeat::One
@@ -1505,7 +1466,7 @@ impl App {
     }
 
     fn play_current(&mut self, position: f64, paused: bool) {
-        self.resume_after_album = None;
+        self.account.resume_after_album = None;
         self.ending_handled = false;
         self.seeking = None;
         let Some((uid, track)) = self.queue.current_entry().map(|e| (e.uid, e.track.clone()))
@@ -1513,10 +1474,10 @@ impl App {
             self.player.stop();
             return;
         };
-        if let now::SleepTimer::Album(album) = self.sleep_timer
+        if let now::SleepTimer::Album(album) = self.account.sleep_timer
             && self.playback_album(&track) != album
         {
-            self.sleep_timer = now::SleepTimer::Off;
+            self.account.sleep_timer = now::SleepTimer::Off;
         }
         self.extend_radio();
         match self.request(&track) {
@@ -1567,11 +1528,11 @@ impl App {
             return;
         };
         self.settings.shuffle = false;
-        self.ordered_album = false;
+        self.account.ordered_album = false;
         self.queue_scroll.resume();
         self.now.queue_scroll.resume();
         self.queue.replace(radio.batch(), Some(0), false);
-        self.radio = Some(radio);
+        self.account.radio = Some(radio);
         self.start_current();
         self.mark_listening();
     }
@@ -1579,11 +1540,11 @@ impl App {
     fn extend_radio(&mut self) {
         if self.queue.current.is_none()
             || self.queue.next_entry().is_some()
-            || matches!(self.sleep_timer, now::SleepTimer::Album(_))
+            || matches!(self.account.sleep_timer, now::SleepTimer::Album(_))
         {
             return;
         }
-        if let Some(radio) = &mut self.radio {
+        if let Some(radio) = &mut self.account.radio {
             self.queue.trim_played(100);
             self.queue.add(radio.batch(), false);
             self.mark_listening();
@@ -1598,7 +1559,7 @@ impl App {
     }
 
     fn set_sleep_timer(&mut self, choice: now::SleepChoice) {
-        self.sleep_timer = match (choice, self.queue.current_entry()) {
+        self.account.sleep_timer = match (choice, self.queue.current_entry()) {
             (now::SleepChoice::Off, _) | (_, None) => now::SleepTimer::Off,
             (now::SleepChoice::Album, Some(entry)) => {
                 now::SleepTimer::Album(self.playback_album(&entry.track))
@@ -1611,16 +1572,16 @@ impl App {
     }
 
     fn next(&mut self, manual: bool) {
-        let after_album = matches!(self.sleep_timer, now::SleepTimer::Album(_));
+        let after_album = matches!(self.account.sleep_timer, now::SleepTimer::Album(_));
         if !manual {
-            if let now::SleepTimer::Album(album) = self.sleep_timer
+            if let now::SleepTimer::Album(album) = self.account.sleep_timer
                 && self
                     .queue
                     .next_entry()
                     .is_none_or(|next| self.playback_album(&next.track) != album)
             {
-                self.sleep_timer = now::SleepTimer::Off;
-                self.resume_after_album = self.queue.current_entry().map(|entry| entry.uid);
+                self.account.sleep_timer = now::SleepTimer::Off;
+                self.account.resume_after_album = self.queue.current_entry().map(|entry| entry.uid);
                 self.player.output.pause(true);
                 return;
             }
@@ -1628,7 +1589,7 @@ impl App {
                 return self.start_current();
             }
         } else if after_album && self.queue.next_entry().is_none() {
-            self.sleep_timer = now::SleepTimer::Off;
+            self.account.sleep_timer = now::SleepTimer::Off;
         }
         self.extend_radio();
         match self
@@ -1652,12 +1613,12 @@ impl App {
         let snapshot = self.player.output.snapshot();
         match snapshot.phase {
             Phase::Idle | Phase::Ended => {
-                if let Some(uid) = self.resume_after_album.take()
+                if let Some(uid) = self.account.resume_after_album.take()
                     && self
                         .queue
                         .current_entry()
                         .is_some_and(|entry| entry.uid == uid)
-                    && (self.queue.next_entry().is_some() || self.radio.is_some())
+                    && (self.queue.next_entry().is_some() || self.account.radio.is_some())
                 {
                     return self.next(true);
                 }
@@ -1708,7 +1669,7 @@ impl App {
                 if self.mixes_available() && mix.name_available(&self.listening.mixes) {
                     let page = Page::Mix(mix.name.clone());
                     self.listening.mixes.push(mix);
-                    self.mix_draft = Default::default();
+                    self.account.mix_draft = Default::default();
                     self.mark_listening();
                     self.flush_listening();
                     self.go(page);
@@ -1721,11 +1682,11 @@ impl App {
                 start,
                 shuffle,
             } => {
-                self.radio = None;
+                self.account.radio = None;
                 if let Some(shuffle) = shuffle {
                     self.settings.shuffle = shuffle;
                 }
-                self.ordered_album = !self.settings.shuffle
+                self.account.ordered_album = !self.settings.shuffle
                     && tracks.len() > 1
                     && self.catalog.as_ref().is_some_and(|catalog| {
                         catalog
@@ -1778,7 +1739,7 @@ impl App {
                 }
             }
             Action::QueueClear => {
-                self.radio = None;
+                self.account.radio = None;
                 self.queue.clear_upcoming();
             }
             Action::QueueMove { from, to } => {
@@ -1787,7 +1748,7 @@ impl App {
             Action::StartArtistRadio { role, key, albums } => {
                 self.start_artist_radio(role, &key, albums);
             }
-            Action::StopArtistRadio => self.radio = None,
+            Action::StopArtistRadio => self.account.radio = None,
             Action::SetSleepTimer(choice) => self.set_sleep_timer(choice),
             Action::SetSound(settings) => {
                 self.player.output.set_sound(&settings);
@@ -1848,8 +1809,8 @@ impl App {
             Action::SetIgnoreThe(ignore) => self.set_ignore_the(ignore),
             Action::SetAlbumArtistsOnly(only) => {
                 self.settings.album_artists_only = only;
-                if matches!(self.page, Page::Artists(_)) {
-                    self.page = Page::Artists(self.artist_role());
+                if matches!(self.account.page, Page::Artists(_)) {
+                    self.account.page = Page::Artists(self.artist_role());
                 }
             }
             Action::OpenPlaylistEdit(selection) => self.open_playlist_edit(selection),
@@ -1859,13 +1820,13 @@ impl App {
                 if self.now.lyrics_focused() {
                     self.now.close_lyrics_focus(&self.ctx);
                 } else {
-                    self.now_open = !self.now_open && !self.mini.active();
+                    self.account.now_open = !self.account.now_open && !self.mini.active();
                 }
             }
             Action::ToggleLyricsFocus => {
                 if self.now.lyrics_focused() {
                     self.now.close_lyrics_focus(&self.ctx);
-                } else if self.now_open
+                } else if self.account.now_open
                     && self.settings.lyrics
                     && !self.mini.active()
                     && self.queue.current_entry().is_some()
@@ -1886,7 +1847,7 @@ impl App {
             }
             Action::FindLyrics(wide) => self.find_lyrics(wide),
             Action::OpenUpNext => {
-                self.now_open = false;
+                self.account.now_open = false;
                 self.settings.queue_panel = true;
             }
             Action::AskSignOut => self.settings_window.open_sign_out(),
@@ -1962,12 +1923,12 @@ impl App {
                 if self.listening.albums.len() == count {
                     self.listening.toggle_album(album);
                 }
-                self.collection_rows = None;
+                self.account.collection_rows = None;
                 self.mark_listening();
             }
             Action::ToggleFavouriteTrack(track) => {
                 self.listening.toggle_track(track);
-                self.collection_rows = None;
+                self.account.collection_rows = None;
                 self.mark_listening();
             }
             Action::ToggleGapless => self.settings.gapless = !self.settings.gapless,
@@ -2149,48 +2110,53 @@ impl App {
     }
 
     pub fn show(&mut self, page: Page) {
-        self.mix_rows = None;
+        self.account.mix_rows = None;
         self.now.close_lyrics_focus(&self.ctx);
-        self.now_open = false;
-        if self.page == Page::Search {
-            self.query.clear();
+        self.account.now_open = false;
+        if self.account.page == Page::Search {
+            self.account.query.clear();
         }
         self.discovery.leave();
         self.leave_picked(&page);
-        self.page = page;
-        self.history.clear();
-        self.forward.clear();
+        self.account.page = page;
+        self.account.history.clear();
+        self.account.forward.clear();
     }
 
     pub fn go(&mut self, page: Page) {
         self.now.close_lyrics_focus(&self.ctx);
-        let now_open = std::mem::take(&mut self.now_open);
-        if page == self.page && !now_open {
+        let now_open = std::mem::take(&mut self.account.now_open);
+        if page == self.account.page && !now_open {
             return;
         }
-        self.mix_rows = None;
+        self.account.mix_rows = None;
         self.discovery.leave();
-        let visit = self.visit(self.page.clone(), now_open);
-        remember(&mut self.history, visit);
+        let visit = self.visit(self.account.page.clone(), now_open);
+        remember(&mut self.account.history, visit);
         self.leave_picked(&page);
-        self.page = page;
-        self.forward.clear();
+        self.account.page = page;
+        self.account.forward.clear();
     }
 
     /// What stays picked when `page` opens. Rows of the Queue page are known by
     /// another number than songs elsewhere.
     fn leave_picked(&mut self, page: &Page) {
-        if self.page == Page::Queue || *page == Page::Queue {
-            self.picked.clear();
+        if self.account.page == Page::Queue || *page == Page::Queue {
+            self.account.picked.clear();
         } else {
-            self.picked.leave();
+            self.account.picked.leave();
         }
     }
 
     /// `page` as it is left now, so Back or Forward can show it the same way.
     fn visit(&self, page: Page, now_open: bool) -> Visit {
-        let search = (page == Page::Search)
-            .then(|| (self.query.clone(), self.search_tab, self.search_shown));
+        let search = (page == Page::Search).then(|| {
+            (
+                self.account.query.clone(),
+                self.account.search_tab,
+                self.account.search_shown,
+            )
+        });
         let album_sort = match &page {
             Page::Albums | Page::BrowseAlbums(_) => {
                 Some((self.settings.album_sort, self.settings.album_sort_reversed))
@@ -2204,28 +2170,28 @@ impl App {
         Visit {
             page,
             now_open,
-            picked: self.picked.clone(),
+            picked: self.account.picked.clone(),
             search,
             album_sort,
         }
     }
 
     fn restore(&mut self, visit: Visit) {
-        self.mix_rows = None;
+        self.account.mix_rows = None;
         self.discovery.leave();
-        if self.page == Page::Search {
-            self.query.clear();
+        if self.account.page == Page::Search {
+            self.account.query.clear();
         }
         if let Some((query, tab, shown)) = visit.search {
-            self.query = query;
-            let query = self.query.trim();
-            if self.search.as_ref().is_none_or(|(q, _)| q != query)
+            self.account.query = query;
+            let query = self.account.query.trim();
+            if self.account.search.as_ref().is_none_or(|(q, _)| q != query)
                 && let Some(catalog) = &self.catalog
             {
-                self.search = Some((query.to_owned(), Arc::new(catalog.search(query))));
+                self.account.search = Some((query.to_owned(), Arc::new(catalog.search(query))));
             }
-            self.search_tab = tab;
-            self.search_shown = shown;
+            self.account.search_tab = tab;
+            self.account.search_shown = shown;
         }
         if let Some((sort, reversed)) = visit.album_sort {
             if matches!(visit.page, Page::Artist(..)) {
@@ -2236,9 +2202,9 @@ impl App {
                 self.settings.album_sort_reversed = reversed;
             }
         }
-        self.now_open = visit.now_open;
-        self.picked = visit.picked;
-        self.page = visit.page;
+        self.account.now_open = visit.now_open;
+        self.account.picked = visit.picked;
+        self.account.page = visit.page;
     }
 
     pub fn back(&mut self) {
@@ -2246,17 +2212,17 @@ impl App {
             self.now.close_lyrics_focus(&self.ctx);
             return;
         }
-        if std::mem::take(&mut self.now_open) {
+        if std::mem::take(&mut self.account.now_open) {
             return;
         }
-        if let Some(visit) = self.history.pop() {
+        if let Some(visit) = self.account.history.pop() {
             // Clearing the search field goes back as well: an empty search
             // is nothing to return to.
-            let left = (self.page != Page::Search || !self.query.trim().is_empty())
-                .then(|| self.visit(self.page.clone(), false));
+            let left = (self.account.page != Page::Search || !self.account.query.trim().is_empty())
+                .then(|| self.visit(self.account.page.clone(), false));
             self.restore(visit);
             if let Some(left) = left {
-                remember(&mut self.forward, left);
+                remember(&mut self.account.forward, left);
             }
         }
     }
@@ -2265,11 +2231,11 @@ impl App {
         if self.now.lyrics_focused() {
             return;
         }
-        if let Some(visit) = self.forward.pop() {
-            let now_open = std::mem::take(&mut self.now_open);
-            let left = self.visit(self.page.clone(), now_open);
+        if let Some(visit) = self.account.forward.pop() {
+            let now_open = std::mem::take(&mut self.account.now_open);
+            let left = self.visit(self.account.page.clone(), now_open);
             self.restore(visit);
-            remember(&mut self.history, left);
+            remember(&mut self.account.history, left);
         }
     }
 
@@ -2358,19 +2324,19 @@ impl App {
             if !menu_open && input.consume_key(egui::Modifiers::NONE, Key::Escape) {
                 if self.mini.active() {
                     actions.push(Action::ToggleMiniPlayer);
-                } else if self.now_open {
+                } else if self.account.now_open {
                     actions.push(Action::ToggleNowPlaying);
                 } else if self.queue_overlay {
                     // Up next covers the page on a narrow window: close it first.
                     actions.push(Action::ToggleQueuePanel);
-                } else if self.picked.several().is_some() {
-                    self.picked.clear();
+                } else if self.account.picked.several().is_some() {
+                    self.account.picked.clear();
                 } else {
                     actions.push(Action::Back);
                 }
             }
             if input.consume_key(command, Key::A) {
-                self.picked.pick_all();
+                self.account.picked.pick_all();
             }
             if input.consume_key(command, Key::R) {
                 actions.push(Action::Reload);
@@ -2469,10 +2435,10 @@ impl eframe::App for App {
                 ctx.request_repaint_after(left);
             }
         }
-        if let now::SleepTimer::Timed { at, .. } = self.sleep_timer {
+        if let now::SleepTimer::Timed { at, .. } = self.account.sleep_timer {
             let left = at.saturating_duration_since(Instant::now());
             if left.is_zero() {
-                self.sleep_timer = now::SleepTimer::Off;
+                self.account.sleep_timer = now::SleepTimer::Off;
                 self.player.output.pause(true);
             } else {
                 ctx.request_repaint_after(left);
@@ -2497,7 +2463,7 @@ impl eframe::App for App {
             && self.listening.record(id)
         {
             self.mark_listening();
-            self.collection_rows = None;
+            self.account.collection_rows = None;
         }
         if let Some(media) = &mut self.media {
             let entry = self.queue.current_entry();
@@ -2616,7 +2582,7 @@ impl eframe::App for App {
             // An OS fullscreen exit and its Escape key can arrive in the same frame.
             ctx.input_mut(|input| input.consume_key(egui::Modifiers::NONE, Key::Escape));
         }
-        self.picked.next_frame();
+        self.account.picked.next_frame();
         let mut actions = if self.settings_window.open || self.playlists.is_open() {
             Vec::new()
         } else {
@@ -2701,7 +2667,8 @@ impl eframe::App for App {
                 bottom: 14,
             },
         );
-        let show_queue = self.settings.queue_panel && self.page != Page::Queue && !self.now_open;
+        let show_queue =
+            self.settings.queue_panel && self.account.page != Page::Queue && !self.account.now_open;
         let docked = show_queue && ui.available_width() >= QUEUE_WIDTH + 640.0;
         self.queue_overlay = show_queue && !docked;
         if docked {
@@ -2714,7 +2681,7 @@ impl eframe::App for App {
         }
         // The toolbar runs across the page, beside the sidebar; with the
         // sidebar hidden on macOS it starts after the window buttons.
-        let background = if self.now_open {
+        let background = if self.account.now_open {
             self.now_tint()
         } else {
             colors.bg
@@ -2742,7 +2709,7 @@ impl eframe::App for App {
                 },
             ))
             .show(ui, |ui| self.toolbar(ui, &mut actions));
-        let page = if self.now_open {
+        let page = if self.account.now_open {
             egui::CentralPanel::default()
                 .frame(theme::panel(
                     background,
@@ -2798,7 +2765,7 @@ impl eframe::App for App {
                         });
                 });
         }
-        if self.picked.changed() {
+        if self.account.picked.changed() {
             ctx.request_repaint();
         }
         self.toast(&ctx);
@@ -2867,7 +2834,7 @@ impl App {
             signed_in: self.source.is_some(),
             playlist_edits: self.playlists.enabled(),
             loading: self.loading.is_some(),
-            library_error: self.library_error.as_ref(),
+            library_error: self.account.library_error.as_ref(),
             library: self.catalog.as_ref().map(|catalog| {
                 [
                     catalog.library.tracks.len(),
