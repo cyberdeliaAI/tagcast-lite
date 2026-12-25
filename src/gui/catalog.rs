@@ -6,7 +6,9 @@ use std::{
     sync::Arc,
 };
 
-use tagcast_player::account::{Library, SEARCH_PART, Track, fold, sort_key};
+use tagcast_player::account::{
+    Library, SEARCH_PART, Track, fold, playlist_edit::PlaylistChanges, sort_key,
+};
 
 use super::grid::SectionKey;
 
@@ -934,6 +936,21 @@ impl Catalog {
         self.playlists_by_id.get(&id).copied()
     }
 
+    /// Takes over playlist changes, or returns false when they belong to another
+    /// copy of the library.
+    pub fn apply(&mut self, changes: &PlaylistChanges) -> bool {
+        if !self.library.apply(changes) {
+            return false;
+        }
+        for (id, _) in &changes.playlists {
+            if let Some(index) = self.playlist_index(*id) {
+                self.playlist_stats.remove(&index);
+            }
+        }
+        self.open_playlist = None;
+        true
+    }
+
     pub fn groups(&mut self, kind: BrowseKind) -> &[GroupSummary] {
         let album_index = &self.album_index;
         let set_by_track = &self.set_by_track;
@@ -1784,6 +1801,32 @@ mod tests {
         assert!(Arc::ptr_eq(&detail, &catalog.playlist_detail(mix).unwrap()));
         assert!(catalog.playlist_detail(no_art).unwrap().covers.is_empty());
         assert_eq!(Arc::strong_count(&detail), 1);
+    }
+
+    #[test]
+    fn an_added_song_shows_in_the_playlist_and_its_totals() {
+        let mut data = two_discs();
+        data["library"]["playlists"] = json!({
+            "1": {"name": "Mix", "tracks": [101]},
+            "2": {"name": "Other", "tracks": [101]},
+        });
+        data["library"]["tracks"]["201"]["length"] = json!(10);
+        let mut catalog = Catalog::new(Library::parse(&data).unwrap());
+        let [mix, other] = [1, 2].map(|id| catalog.playlist_index(id).unwrap());
+        assert_eq!(catalog.playlist_stats(mix), (1, 0.0));
+        assert_eq!(catalog.playlist_stats(other), (1, 0.0));
+        assert_eq!(catalog.playlist_detail(mix).unwrap().tracks.len(), 1);
+
+        assert!(catalog.apply(&PlaylistChanges {
+            from: catalog.library.stamp(),
+            to: catalog.library.stamp(),
+            playlists: vec![(1, vec![101, 201])],
+        }));
+        assert_eq!(catalog.playlist_stats(mix), (2, 10.0));
+        assert_eq!(catalog.playlist_stats(other), (1, 0.0));
+        let detail = catalog.playlist_detail(mix).unwrap();
+        let ids: Vec<_> = detail.tracks.iter().map(|&i| catalog.track(i).id).collect();
+        assert_eq!(ids, [101, 201]);
     }
 
     #[test]

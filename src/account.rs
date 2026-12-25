@@ -340,7 +340,7 @@ impl Session {
     }
 }
 
-#[derive(Clone, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LibraryStamp {
     owner: String,
     revision: String,
@@ -610,6 +610,12 @@ impl Account {
         Some(library)
     }
 
+    /// Keeps this copy for the next start. One that cannot be saved, or that an
+    /// older copy replaces, only means that Lite fetches the library then.
+    pub fn save_library(&self, library: &Library) {
+        let _ = write_cache(self, library);
+    }
+
     pub fn library(
         &self,
         stop: &CancellationToken,
@@ -648,7 +654,7 @@ impl Account {
         if stop.is_cancelled() {
             return Err(Failure::Cancelled);
         }
-        let _ = write_cache(self, &library);
+        self.save_library(&library);
         self.session
             .publish(|| Ok(LibraryUpdate::Replaced(Box::new(library))))
     }

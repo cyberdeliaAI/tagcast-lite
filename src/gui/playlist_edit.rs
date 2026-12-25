@@ -7,7 +7,7 @@ use tagcast_player::{
     CancellationToken, Failure, Result,
     account::{
         Account, Session, fold,
-        playlist_edit::{Checked, Outcome, PlaylistAccess, Target, missing_tracks},
+        playlist_edit::{Outcome, PlaylistAccess, Refresh, Round, Target, missing_tracks},
     },
 };
 
@@ -65,8 +65,8 @@ pub enum Intent {
 pub(super) enum Reply {
     Code(String, String),
     Authorized(Result<PlaylistAccess>),
-    Added(Result<Outcome>),
-    BatchAdded(Vec<PlaylistResult>),
+    Added(Result<Outcome>, Refresh),
+    BatchAdded(Vec<PlaylistResult>, Refresh),
 }
 
 #[derive(Default)]
@@ -575,12 +575,14 @@ impl App {
                 dialog.work = Work::Saving;
                 thread::spawn(move || {
                     let stop = CancellationToken::new();
-                    let mut checked = Checked::default();
-                    let mut append = |target: &Target| access.append(target, &mut checked, &stop);
+                    let mut round = Round::default();
+                    let mut append = |target: &Target| access.append(target, &mut round, &stop);
                     if let [(_, target)] = targets.as_slice() {
-                        publish(Reply::Added(append(target)));
+                        let result = append(target);
+                        publish(Reply::Added(result, access.finish(round, &stop)));
                     } else {
-                        publish(Reply::BatchAdded(append_batch(targets, append)));
+                        let results = append_batch(targets, append);
+                        publish(Reply::BatchAdded(results, access.finish(round, &stop)));
                     }
                 });
             }
@@ -608,8 +610,8 @@ impl App {
                     Err(error) => dialog.feedback = Some(error.to_string()),
                 }
             }
-            Reply::BatchAdded(results) => {
-                let reload = results
+            Reply::BatchAdded(results, refresh) => {
+                let added = results
                     .iter()
                     .any(|entry| matches!(entry.outcome, Some(Ok(_))));
                 if results
@@ -621,11 +623,11 @@ impl App {
                 if let Some(dialog) = &mut self.playlists.dialog {
                     dialog.work = Work::Finished(results);
                 }
-                if reload {
-                    self.load_library(true);
+                if added {
+                    self.refresh_library(refresh);
                 }
             }
-            Reply::Added(result) => {
+            Reply::Added(result, refresh) => {
                 dialog.work = Work::Idle;
                 match result {
                     Ok(Outcome::Unconfirmed) => {
@@ -633,7 +635,7 @@ impl App {
                         dialog.feedback = Some(
                             "Could not confirm the change. Check the refreshed playlist before trying again.".into(),
                         );
-                        self.load_library(true);
+                        self.refresh_library(refresh);
                     }
                     Ok(outcome) => {
                         let message = match (dialog.source, outcome) {
@@ -646,7 +648,7 @@ impl App {
                         };
                         self.playlists.dialog = None;
                         self.notify(message);
-                        self.load_library(true);
+                        self.refresh_library(refresh);
                     }
                     Err(error @ Failure::PlaylistAuth) => {
                         self.playlists.disable();

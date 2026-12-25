@@ -211,7 +211,9 @@ locally saved favourites, queue and listening history.
   in **Now playing**, on a song in **Songs**, or on an album's track list. On an album page or
   album tile, including inside **Browse → Genres**, use **More → Add to playlist…** to add
   the whole album to one existing iBroadcast playlist. Lite appends missing songs in disc
-  and track order. The iBroadcast sign-in asks for library write access to add songs to playlists.
+  and track order. The playlist is up to date right away. Lite downloads the library again only
+  if something else in it changed or iBroadcast did not confirm the addition.
+  The iBroadcast sign-in asks for library write access to add songs to playlists.
   Lite remembers the permission with your sign-in. If you already signed in with read access,
   approve playlist editing once when prompted. Turn playlist editing off in **Settings → Account**.
 - **Quality:** 128 kbps is the default. With Premium, the format pill and

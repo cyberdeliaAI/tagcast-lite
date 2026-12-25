@@ -7,7 +7,7 @@ Playback that recovers from longer interruptions, and song lists that work the w
 ### Improved
 
 - **Playback recovery.** Lite now tries up to five times over about 15 seconds before playback stops, and starts counting again once a song plays normally. Streams without byte ranges get a minute instead of 12 seconds to return to the current position, which could end in "This position is not yet seekable". ([#20](https://github.com/cyberdeliaAI/tagcast-lite/issues/20))
-- **Add to several playlists.** Lite checks your library once per round instead of downloading it again for every playlist. ([#27](https://github.com/cyberdeliaAI/tagcast-lite/issues/27))
+- **Add to playlist.** Lite no longer downloads your whole library again after each addition, so you can add the next song right away. It still does if something else in the library changed or iBroadcast did not confirm the addition. For several playlists at once, it checks the library once per round. ([#27](https://github.com/cyberdeliaAI/tagcast-lite/issues/27))
 - **Keyboard and screen readers.** Enter plays the focused song and its ⋯ menu can be reached with Tab. The position and volume bars answer the arrow keys. Song rows say what is playing or a favourite, Shuffle and Repeat say whether they are on, and menus in Settings have names.
 - **Session.** When iBroadcast refuses the session while your saved library is open, Lite shows a message with **Sign in again**. A short network or server problem no longer ends a sign-in that is waiting for your approval.
 - **Appearance.** Switches that are off have an outline, and accent text in the light Amber theme is darker.
@@ -24,6 +24,7 @@ Playback that recovers from longer interruptions, and song lists that work the w
 - Starting Lite while it is already open brings its window to the front. Two copies could overwrite each other's favourites, mixes and history, and one could lose its sign-in. For the same reason, `--logout` asks you to close Lite first.
 - If saved favourites, mixes and history cannot be read, Lite keeps the file under another name instead of overwriting it.
 - Opening the mini player closes Settings, so its keyboard shortcuts work.
+- Changing **Ignore “The” when sorting** while the library loads now also sorts the library that arrives.
 - Choosing the same sleep timer again restarts it, the speaker button restores sound after dragging the volume to zero, and LRCLIB problems are no longer reported as iBroadcast problems.
 
 ### Security
