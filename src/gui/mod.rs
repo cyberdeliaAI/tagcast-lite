@@ -40,7 +40,10 @@ use eframe::egui::{self, Key, Margin, RichText};
 use serde::{Deserialize, Serialize};
 use tagcast_player::{
     APP_NAME, CancellationToken, Failure, Result,
-    account::{Account, Http, LibraryUpdate, Session, Track, data_dir, logout, write_private_once},
+    account::{
+        Account, Http, LibraryUpdate, Session, Track, data_dir, logout, playlist_edit::Refresh,
+        write_private_once,
+    },
     audio::{self, NextTrack, Output, Phase, Player},
     transport::{MediaRequest, Quality},
 };
@@ -1215,15 +1218,45 @@ impl App {
         }
     }
 
+    /// Brings the library up to date after adding to playlists. Fetches it again
+    /// only if more changed than Lite can tell from its own additions.
+    fn refresh_library(&mut self, refresh: Refresh) {
+        let changes = match refresh {
+            Refresh::Nothing => return,
+            Refresh::Playlists(changes) => changes,
+            Refresh::Library => return self.load_library(true),
+        };
+        let (Some(Source::Account(account)), Some(catalog)) = (&self.source, &mut self.catalog)
+        else {
+            return;
+        };
+        if !catalog.apply(&changes) {
+            return self.load_library(true);
+        }
+        // The filter on the open playlist page may match the added songs too.
+        self.song_filter = Default::default();
+        let (account, library) = (account.clone(), catalog.library.clone());
+        thread::spawn(move || account.save_library(&library));
+    }
+
     /// Sorts the library again in the background, then swaps it in.
     fn set_ignore_the(&mut self, ignore: bool) {
         if self.settings.ignore_the == ignore {
             return;
         }
         self.settings.ignore_the = ignore;
+        self.resort();
+    }
+
+    /// Does nothing when the library is in the chosen order already.
+    fn resort(&self) {
+        let ignore = self.settings.ignore_the;
         let Some(catalog) = &self.catalog else {
             return;
         };
+        if catalog.ignore_the == ignore {
+            return;
+        }
         let library = catalog.library.clone();
         let (send, ctx, generation) = (self.send.clone(), self.ctx.clone(), self.generation);
         thread::spawn(move || {
@@ -1241,7 +1274,8 @@ impl App {
                 && catalog.ignore_the == self.settings.ignore_the
         });
         if !same {
-            return;
+            // The library may have changed while it was being sorted.
+            return self.resort();
         }
         self.search = None;
         self.collection_rows = None;
@@ -1308,7 +1342,7 @@ impl App {
             Page::Playlist(_) => Page::Playlists,
             _ => Page::Home,
         });
-        // A refresh also follows every playlist edit, so Back must survive it.
+        // A refresh can also follow a playlist edit, so Back must survive it.
         let [history, forward] = [&self.history, &self.forward].map(|visits| {
             visits
                 .iter()
@@ -1350,6 +1384,8 @@ impl App {
                 .update_replay_gain(entry.uid, catalog.track(index).replay_gain);
         }
         self.catalog = Some(catalog);
+        // The setting may have changed while the library was loading.
+        self.resort();
     }
 
     /// The playback position to show, including a seek that is still on its way.

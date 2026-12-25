@@ -16,6 +16,8 @@ pub struct Target {
     library: LibraryStamp,
     playlist: u64,
     title: String,
+    /// What the playlist held in the copy it was chosen from.
+    before: Vec<u64>,
     tracks: Vec<u64>,
     missing: Vec<u64>,
 }
@@ -27,21 +29,78 @@ impl Target {
             library,
             playlist: playlist.id,
             title: playlist.title.clone(),
+            before: playlist.tracks.clone(),
             tracks,
             missing,
         }
     }
+
+    /// The playlist after adding `added`, going by the tracks in the reply. The
+    /// guide does not say whether those are the whole playlist or only the
+    /// additions. `None` if they are neither, so something else changed too.
+    fn after(&self, added: &[u64], reply: &Value) -> Option<Vec<u64>> {
+        let ids = reply.as_array()?.iter().map(number);
+        let reply: Vec<u64> = ids.filter(|id| *id > 0).collect();
+        let listed: HashSet<_> = reply.iter().collect();
+        if self.before.iter().all(|id| listed.contains(id)) {
+            return Some(reply);
+        }
+        reply
+            .iter()
+            .all(|id| added.contains(id))
+            .then(|| [&self.before, added].concat())
+    }
 }
 
-/// The library on iBroadcast as one round of additions found it. An addition
-/// changes only the playlist it goes to, so one look serves every target.
+/// One round of additions: what it found on iBroadcast and what it changed. An
+/// addition changes only the playlist it goes to, so one look serves every target.
 #[derive(Default)]
-pub struct Checked {
-    stamp: Option<LibraryStamp>,
+pub struct Round {
+    found: Option<LibraryStamp>,
     library: Option<Value>,
+    changed: Vec<(u64, Vec<u64>)>,
+    /// More changed than this round can account for.
+    outdated: bool,
 }
 
-impl Checked {
+/// What a round means for Lite's own copy of the library.
+#[derive(Debug, PartialEq)]
+pub enum Refresh {
+    /// Nothing changed.
+    Nothing,
+    /// Only these playlists changed.
+    Playlists(PlaylistChanges),
+    /// Only fetching the library again shows what it holds now.
+    Library,
+}
+
+#[derive(Debug, PartialEq)]
+pub struct PlaylistChanges {
+    /// The copy of the library that the changes were made to.
+    pub from: LibraryStamp,
+    pub to: LibraryStamp,
+    /// Playlist ids with the tracks they hold now.
+    pub playlists: Vec<(u64, Vec<u64>)>,
+}
+
+impl Library {
+    /// Takes over the changes, or returns false when they were made to another
+    /// copy than this one.
+    pub fn apply(&mut self, changes: &PlaylistChanges) -> bool {
+        if self.stamp() != changes.from {
+            return false;
+        }
+        for (id, tracks) in &changes.playlists {
+            if let Some(playlist) = self.playlists.iter_mut().find(|list| list.id == *id) {
+                playlist.tracks.clone_from(tracks);
+            }
+        }
+        self.revision.clone_from(&changes.to.revision);
+        true
+    }
+}
+
+impl Round {
     /// The tracks `target` still needs. `read` fetches the status or the library.
     fn missing(
         &mut self,
@@ -49,22 +108,68 @@ impl Checked {
         owner: &str,
         mut read: impl FnMut(&str) -> Result<Value>,
     ) -> Result<Vec<u64>> {
-        let stamp = match &self.stamp {
-            Some(stamp) => stamp,
+        let found = match &self.found {
+            Some(found) => found,
             None => {
-                let stamp = LibraryStamp::from_status(&read("status")?)?;
-                check_owner(&stamp, owner)?;
-                self.stamp.insert(stamp)
+                let found = LibraryStamp::from_status(&read("status")?)?;
+                check_owner(&found, owner)?;
+                self.found.insert(found)
             }
         };
-        if !stamp.revision.is_empty() && *stamp == target.library {
+        if !found.revision.is_empty() && *found == target.library {
             return Ok(target.missing.clone());
         }
+        self.outdated = true;
         let library = match &self.library {
             Some(library) => library,
             None => self.library.insert(read("library")?),
         };
         inspect(library, target)
+    }
+
+    /// Takes the reply to a request to add `sent`. Returns false when it does
+    /// not confirm that every track is in the playlist now.
+    fn confirm(&mut self, target: &Target, sent: &[u64], reply: &Value) -> bool {
+        let tracks = &reply["tracks"];
+        let confirmed = reply["result"] == true
+            && number(&reply["playlist_id"]) == target.playlist
+            && missing_from_response(sent, tracks).is_empty();
+        if confirmed {
+            match target.after(sent, tracks) {
+                Some(after) => self.changed.push((target.playlist, after)),
+                None => self.outdated = true,
+            }
+        }
+        confirmed
+    }
+
+    /// Ends the round. `status` reads the status, to learn the revision that the
+    /// additions gave the library.
+    fn finish(self, status: impl FnOnce() -> Result<Value>) -> Refresh {
+        let from = match self.found {
+            _ if self.outdated => return Refresh::Library,
+            Some(from) if !self.changed.is_empty() => from,
+            _ => return Refresh::Nothing,
+        };
+        let mut to = status()
+            .and_then(|status| LibraryStamp::from_status(&status))
+            .unwrap_or_else(|_| LibraryStamp {
+                revision: String::new(),
+                ..from.clone()
+            });
+        if (&to.owner, to.combined) != (&from.owner, from.combined) {
+            return Refresh::Library;
+        }
+        // The old revision would still pass for the library before the change.
+        // Without one, the next check looks at the library itself.
+        if to.revision == from.revision {
+            to.revision.clear();
+        }
+        Refresh::Playlists(PlaylistChanges {
+            from,
+            to,
+            playlists: self.changed,
+        })
     }
 }
 
@@ -203,16 +308,16 @@ impl PlaylistAccess {
         })
     }
 
-    /// Adds the missing tracks. Use one `checked` for all playlists of a round.
+    /// Adds the missing tracks. Use one `round` for playlists chosen together.
     pub fn append(
         &self,
         target: &Target,
-        checked: &mut Checked,
+        round: &mut Round,
         stop: &CancellationToken,
     ) -> Result<Outcome> {
         check_owner(&target.library, &self.owner)?;
         self.session.publish(|| Ok(()))?;
-        let missing = checked.missing(target, &self.owner, |mode| {
+        let missing = round.missing(target, &self.owner, |mode| {
             self.account.read_api(stop, mode)
         })?;
         if missing.is_empty() {
@@ -254,16 +359,12 @@ impl PlaylistAccess {
             Ok(value) if value["result"] == false => {
                 return Err(Failure::Invalid("iBroadcast declined the playlist change"));
             }
-            Ok(value)
-                if value["result"] == true
-                    && number(&value["playlist_id"]) == target.playlist
-                    && value["tracks"].is_array()
-                    && missing_from_response(&target.tracks, &value["tracks"]).is_empty() =>
-            {
+            Ok(value) if round.confirm(target, &missing, &value) => {
                 return Ok(Outcome::Present);
             }
             _ => {}
         }
+        round.outdated = true;
         let present = self
             .account
             .read_api(stop, "library")
@@ -274,6 +375,10 @@ impl PlaylistAccess {
         } else {
             Outcome::Unconfirmed
         })
+    }
+
+    pub fn finish(&self, round: Round, stop: &CancellationToken) -> Refresh {
+        round.finish(|| self.account.read_api(stop, "status"))
     }
 }
 
@@ -406,16 +511,14 @@ mod tests {
             title: title.into(),
             ..Library::parse(&library).unwrap().playlists.remove(0)
         };
-        let status =
-            |revision: &str| json!({"user": {"id": "42"}, "status": {"lastmodified": revision}});
         let stamp = LibraryStamp::from_status(&status("1")).unwrap();
         let targets = [(10, "First"), (11, "Second"), (12, "Third")]
             .map(|(id, title)| Target::new(stamp.clone(), &playlist(id, title), vec![101, 102]));
         for (revision, expected) in [("1", vec!["status"]), ("2", vec!["status", "library"])] {
             let mut reads = Vec::new();
-            let mut checked = Checked::default();
+            let mut round = Round::default();
             let missing = targets.each_ref().map(|target| {
-                checked.missing(target, "42", |mode| {
+                round.missing(target, "42", |mode| {
                     reads.push(mode.to_owned());
                     Ok(match mode {
                         "status" => status(revision),
@@ -430,8 +533,141 @@ mod tests {
                 assert!(missing[2].is_err(), "a renamed playlist is not touched");
             }
         }
-        let other = Checked::default().missing(&targets[0], "43", |_| Ok(status("1")));
+        let other = Round::default().missing(&targets[0], "43", |_| Ok(status("1")));
         assert!(other.is_err(), "another account");
+    }
+
+    fn status(revision: &str) -> Value {
+        json!({"user": {"id": "42"}, "status": {"lastmodified": revision}})
+    }
+
+    /// Three playlists, as fetched at revision 1.
+    fn known_library() -> Library {
+        let mut library = Library::parse(&json!({"library": {
+            "tracks": {},
+            "albums": {},
+            "artists": {},
+            "playlists": {"10": {"name": "First", "tracks": [101, 102, 101]},
+                          "11": {"name": "Second", "tracks": [102]},
+                          "12": {"name": "Third", "tracks": []}},
+        }}))
+        .unwrap();
+        library.owner = "42".into();
+        library.revision = "1".into();
+        library
+    }
+
+    fn tracks(library: &Library, id: u64) -> &[u64] {
+        let playlist = library.playlists.iter().find(|list| list.id == id);
+        &playlist.unwrap().tracks
+    }
+
+    /// Adds tracks 102 and 103 to each playlist and answers with its reply.
+    fn round(library: &Library, replies: &[(u64, Value)]) -> Round {
+        let mut round = Round::default();
+        for (id, reply) in replies {
+            let playlist = library.playlists.iter().find(|list| list.id == *id);
+            let target = Target::new(library.stamp(), playlist.unwrap(), vec![102, 103]);
+            let sent = round.missing(&target, "42", |mode| {
+                assert_eq!(mode, "status", "the library is known");
+                Ok(status("1"))
+            });
+            let reply = json!({"result": true, "playlist_id": id, "tracks": reply});
+            assert!(round.confirm(&target, &sent.unwrap(), &reply));
+        }
+        round
+    }
+
+    #[test]
+    fn additions_update_the_library_without_fetching_it_again() {
+        let mut library = known_library();
+        let replies = [
+            // The whole playlist, as iBroadcast holds it now.
+            (10, json!([101, 102, "101", 103])),
+            // Only the additions.
+            (11, json!([103])),
+            (12, json!([102, 103])),
+        ];
+        let Refresh::Playlists(changes) = round(&library, &replies).finish(|| Ok(status("2")))
+        else {
+            panic!("only playlists changed");
+        };
+        assert!(library.apply(&changes));
+        assert_eq!(tracks(&library, 10), [101, 102, 101, 103]);
+        assert_eq!(tracks(&library, 11), [102, 103]);
+        assert_eq!(tracks(&library, 12), [102, 103]);
+
+        // The next addition finds the library as Lite has it.
+        assert!(library.stamp() == LibraryStamp::from_status(&status("2")).unwrap());
+        let target = Target::new(library.stamp(), &library.playlists[0], vec![104]);
+        let missing = Round::default().missing(&target, "42", |mode| {
+            assert_eq!(mode, "status");
+            Ok(status("2"))
+        });
+        assert_eq!(missing, Ok(vec![104]));
+
+        assert!(!library.apply(&changes), "made to an earlier copy");
+    }
+
+    #[test]
+    fn a_change_without_a_new_revision_is_checked_next_time() {
+        for reply in [Err(Failure::Network), Ok(status("1")), Ok(status(""))] {
+            let mut library = known_library();
+            let refresh = round(&library, &[(11, json!([103]))]).finish(|| reply);
+            let Refresh::Playlists(changes) = refresh else {
+                panic!("the playlist changed");
+            };
+            assert!(library.apply(&changes));
+            assert_eq!(tracks(&library, 11), [102, 103]);
+            assert!(library.stamp().revision.is_empty());
+        }
+    }
+
+    #[test]
+    fn the_library_is_fetched_when_more_than_the_playlists_changed() {
+        let library = known_library();
+        let nothing = Round::default().finish(|| panic!("nothing to look up"));
+        assert_eq!(nothing, Refresh::Nothing);
+
+        let known = |id| Target::new(library.stamp(), &library.playlists[id], vec![102]);
+        let mut present = Round::default();
+        let missing = present.missing(&known(1), "42", |_| Ok(status("1")));
+        assert_eq!(missing, Ok(vec![]));
+        assert_eq!(present.finish(|| Ok(status("1"))), Refresh::Nothing);
+
+        // Changed elsewhere before the addition.
+        let mut stale = Round::default();
+        let _ = stale.missing(&known(2), "42", |mode| match mode {
+            "status" => Ok(status("2")),
+            _ => Err(Failure::Network),
+        });
+        assert_eq!(stale.finish(|| Ok(status("3"))), Refresh::Library);
+
+        // A track went missing from the playlist during the addition.
+        let shorter = round(&library, &[(10, json!([102, 103]))]);
+        assert_eq!(shorter.finish(|| Ok(status("2"))), Refresh::Library);
+
+        // The account now combines the discs of a set, which changes its albums.
+        let mut combined = status("2");
+        combined["user"]["preferences"]["combine_sets"] = json!(true);
+        let added = round(&library, &[(11, json!([103]))]);
+        assert_eq!(added.finish(|| Ok(combined)), Refresh::Library);
+    }
+
+    #[test]
+    fn only_a_complete_reply_confirms_an_addition() {
+        let library = known_library();
+        let target = Target::new(library.stamp(), &library.playlists[1], vec![102, 103, 104]);
+        for reply in [
+            json!({"result": true, "playlist_id": 11, "tracks": [102, 103]}),
+            json!({"result": true, "playlist_id": 11}),
+            json!({"result": true, "playlist_id": 10, "tracks": [102, 103, 104]}),
+            json!({"playlist_id": 11, "tracks": [102, 103, 104]}),
+        ] {
+            let mut round = Round::default();
+            assert!(!round.confirm(&target, &target.missing, &reply), "{reply}");
+            assert!(round.changed.is_empty());
+        }
     }
 
     #[test]
