@@ -674,6 +674,8 @@ pub enum Action {
         key: u64,
         from_start: bool,
     },
+    /// For a report about a playback problem.
+    CopyPlaybackDetails,
     Next,
     Previous,
     Seek(f64),
@@ -1822,6 +1824,13 @@ impl App {
                     }
                 }
             }
+            Action::CopyPlaybackDetails => {
+                let snapshot = self.player.output.snapshot();
+                let track = self.queue.current_entry().map(|entry| &*entry.track);
+                self.ctx
+                    .copy_text(views::playback_details(&snapshot, track));
+                self.notify("Playback details copied");
+            }
             Action::Next => self.next(true),
             Action::Previous => self.previous(),
             Action::Seek(position) => {
@@ -2027,6 +2036,25 @@ impl App {
             let _ = send.send((generation, Message::PlayReported(stop, result)));
             ctx.request_repaint();
         });
+    }
+
+    /// Remembers that the album of a song was heard, and how far.
+    fn record_album(&mut self, track: u64) {
+        let Some(catalog) = &self.catalog else { return };
+        let album = catalog
+            .track_index(track)
+            .and_then(|index| catalog.album_of(catalog.track(index)));
+        if let Some(album) = album {
+            let songs: Vec<_> = album
+                .tracks
+                .iter()
+                .map(|&index| catalog.track(index).id)
+                .collect();
+            let next = self.queue.next_entry().map(|entry| entry.track.id);
+            let step = listening::Step::of(track, &songs, next);
+            self.listening
+                .heard_album(album.id, listening::today(), step);
+        }
     }
 
     fn mark_listening(&mut self) {
@@ -2555,6 +2583,7 @@ impl eframe::App for App {
         {
             self.mark_listening();
             self.account.collection_rows = None;
+            self.record_album(id);
         }
         if let Some(media) = &mut self.media {
             let entry = self.queue.current_entry();

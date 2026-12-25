@@ -1,6 +1,7 @@
 //! The Home page.
 
 use super::*;
+use crate::gui::listening;
 
 /// How many albums each Home shelf keeps ready; a row shows as many as fit.
 const SHELF_ALBUMS: usize = 12;
@@ -19,6 +20,18 @@ struct Shelf<'a> {
     albums: &'a [usize],
     /// A detail line under each tile, as for this album sort.
     detail: Option<AlbumSort>,
+    /// Or a line of its own under each of `albums`.
+    notes: &'a [String],
+}
+
+/// Roughly how long ago an album was heard, from 30 days on.
+fn ago(days: u32) -> String {
+    match days {
+        0..60 => "A month ago".to_owned(),
+        60..365 => format!("{} months ago", (days / 30).min(11)),
+        365..730 => "A year ago".to_owned(),
+        _ => format!("{} years ago", days / 365),
+    }
 }
 
 /// A heading and one row of album tiles, as many as fit the width. Returns
@@ -66,7 +79,7 @@ fn album_shelf(
         }
         let width = ui.available_width() - 4.0;
         let min = size.min_width();
-        let text = tile_text_height(ui, 2, shelf.detail.is_some());
+        let text = tile_text_height(ui, 2, shelf.detail.is_some() || !shelf.notes.is_empty());
         let metrics = grid::Metrics::fill(width, min, min * 1.7, 20.0, text);
         let shown = metrics.columns.min(shelf.albums.len());
         let (area, _) = ui.allocate_exact_size(vec2(width, metrics.row_height), Sense::hover());
@@ -79,7 +92,8 @@ fn album_shelf(
             }
             let detail = shelf
                 .detail
-                .and_then(|sort| catalog.albums[album].sort_detail(sort));
+                .and_then(|sort| catalog.albums[album].sort_detail(sort))
+                .or_else(|| shelf.notes.get(slot).cloned());
             album_tile(ui, rect, catalog, art, album, context, 2, detail, tiles);
         }
     });
@@ -165,6 +179,34 @@ impl App {
         picks.retain(|&album| album < albums);
         let picks = picks.clone();
         let catalog = &*catalog;
+        let today = listening::today();
+        let playing = context.playing_album;
+        // Each album with the song to go on with.
+        let halfway: Vec<(usize, usize)> = self
+            .listening
+            .left_halfway(today)
+            .filter_map(|track| {
+                let index = catalog.track_index(track)?;
+                let slot = catalog.album_slot(catalog.track(index))?;
+                let album = &catalog.albums[slot];
+                let start = album.tracks.iter().position(|&track| track == index)?;
+                (Some(album.id) != playing).then_some((slot, start))
+            })
+            .take(SHELF_ALBUMS)
+            .collect();
+        let (halfway_albums, halfway_notes): (Vec<_>, Vec<_>) = halfway
+            .iter()
+            .map(|&(slot, start)| {
+                let songs = catalog.albums[slot].tracks.len();
+                (slot, format!("Song {} of {songs}", start + 1))
+            })
+            .unzip();
+        let (forgotten, forgotten_notes): (Vec<_>, Vec<_>) = self
+            .listening
+            .long_ago(today)
+            .filter_map(|(album, days)| Some((*catalog.album_index.get(&album)?, ago(days))))
+            .take(SHELF_ALBUMS)
+            .unzip();
         page_header(
             ui,
             "Home",
@@ -191,7 +233,7 @@ impl App {
         } else {
             "No upload dates in your albums"
         };
-        let mut tiles = Vec::new();
+        let (mut tiles, mut resumed) = (Vec::new(), Vec::new());
         let (mut all_recent, mut all_added, mut reshuffle, mut refresh) =
             (false, false, false, false);
         egui::ScrollArea::vertical()
@@ -215,6 +257,26 @@ impl App {
                     });
                     ui.add_space(SHELF_GAP);
                 }
+                if !halfway.is_empty() {
+                    album_shelf(
+                        ui,
+                        Shelf {
+                            title: "Continue this album",
+                            subtitle: Some("Play goes on with the song where you stopped."),
+                            button: None,
+                            empty: "",
+                            albums: &halfway_albums,
+                            detail: None,
+                            notes: &halfway_notes,
+                        },
+                        catalog,
+                        &mut self.art,
+                        size,
+                        context,
+                        &mut resumed,
+                    );
+                    ui.add_space(SHELF_GAP);
+                }
                 let mut show = |ui: &mut Ui, shelf| {
                     album_shelf(ui, shelf, catalog, &mut self.art, size, context, &mut tiles)
                 };
@@ -228,6 +290,7 @@ impl App {
                         empty: "Albums you play show up here.",
                         albums: &recent,
                         detail: None,
+                        notes: &[],
                     },
                 );
                 ui.add_space(SHELF_GAP);
@@ -241,6 +304,7 @@ impl App {
                         empty: added_empty,
                         albums: &added,
                         detail: Some(AlbumSort::Added),
+                        notes: &[],
                     },
                 );
                 if let Some(row) = &recommended {
@@ -257,6 +321,7 @@ impl App {
                             empty: "",
                             albums: &row.albums,
                             detail: None,
+                            notes: &[],
                         },
                     );
                 }
@@ -272,6 +337,22 @@ impl App {
                             empty: "",
                             albums: &rated,
                             detail: None,
+                            notes: &[],
+                        },
+                    );
+                }
+                if !forgotten.is_empty() {
+                    ui.add_space(SHELF_GAP);
+                    show(
+                        ui,
+                        Shelf {
+                            title: "Not heard in a while",
+                            subtitle: None,
+                            button: None,
+                            empty: "",
+                            albums: &forgotten,
+                            detail: None,
+                            notes: &forgotten_notes,
                         },
                     );
                 }
@@ -285,10 +366,25 @@ impl App {
                         empty: "No albums in your library",
                         albums: &picks,
                         detail: None,
+                        notes: &[],
                     },
                 );
                 ui.add_space(24.0);
             });
+        for event in resumed {
+            let start = match event {
+                TileEvent::Play(album, false) => halfway.iter().find(|(slot, _)| *slot == album),
+                _ => None,
+            };
+            match start {
+                Some(&(album, start)) => actions.push(Action::Play {
+                    tracks: catalog.albums[album].tracks.clone(),
+                    start: Some(start),
+                    shuffle: Some(false),
+                }),
+                None => tiles.push(event),
+            }
+        }
         tile_actions(catalog, tiles, actions);
         if all_recent {
             actions.push(Action::Go(Page::Collection(Collection::Recent)));
@@ -309,5 +405,27 @@ impl App {
                 .home_recommendation(&recent, true);
             ui.ctx().request_repaint();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_shelf_says_roughly_how_long_ago_an_album_was_heard() {
+        let shown = [30, 59, 60, 364, 365, 729, 730].map(ago);
+        assert_eq!(
+            shown,
+            [
+                "A month ago",
+                "A month ago",
+                "2 months ago",
+                "11 months ago",
+                "A year ago",
+                "A year ago",
+                "2 years ago"
+            ]
+        );
     }
 }

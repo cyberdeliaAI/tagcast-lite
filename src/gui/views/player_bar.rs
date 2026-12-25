@@ -36,6 +36,61 @@ pub(in crate::gui) fn recovery_options(ui: &mut Ui, key: u64, actions: &mut Vec<
             ui.close_kind(egui::UiKind::Menu);
         }
     }
+    ui.separator();
+    if ui
+        .button("Copy playback details")
+        .on_hover_text("For a report about the problem. They name no song or account.")
+        .clicked()
+    {
+        actions.push(Action::CopyPlaybackDetails);
+        ui.close_kind(egui::UiKind::Menu);
+    }
+}
+
+/// What helps to look into a playback problem, without the song or the account.
+pub(in crate::gui) fn playback_details(
+    snapshot: &tagcast_player::audio::Snapshot,
+    track: Option<&Track>,
+) -> String {
+    let mut lines = vec![format!(
+        "{APP_NAME} {} on {} {}",
+        env!("CARGO_PKG_VERSION"),
+        std::env::consts::OS,
+        std::env::consts::ARCH
+    )];
+    lines.push(match &snapshot.phase {
+        Phase::Failed(error) => format!("Problem: {error}"),
+        phase => format!("Playback: {phase:?}"),
+    });
+    let stream = match snapshot.route {
+        Some(Route::Direct(quality)) => format!("direct, {}", quality.value()),
+        Some(Route::Hls(quality)) => format!("segmented, {}", quality.value()),
+        None => "none".to_owned(),
+    };
+    lines.push(format!("Stream: {stream}"));
+    if let Some(mime) = track.map(|track| track.mime.as_str())
+        && !mime.is_empty()
+    {
+        let rate = snapshot
+            .source_rate
+            .map_or(String::new(), |rate| format!(", {} kHz", khz(rate)));
+        lines.push(format!("File: {mime}{rate}"));
+    }
+    let length = snapshot.duration.map_or(String::new(), |length| {
+        format!(" of {}", format_time(length))
+    });
+    lines.push(format!(
+        "Position: {}{length}",
+        format_time(snapshot.position)
+    ));
+    lines.push(match &snapshot.recovery_cause {
+        Some(cause) => format!(
+            "Automatic attempts: {}, last one after: {cause}",
+            snapshot.recoveries
+        ),
+        None => "Automatic attempts: none".to_owned(),
+    });
+    lines.join("\n")
 }
 
 /// The short name of a file type, like "FLAC" for "audio/flac".
@@ -938,6 +993,37 @@ mod tests {
         assert!(recovery_details(&snapshot, error).contains("Automatic recovery"));
         snapshot.phase = Phase::Failed(Failure::Auth);
         assert!(playback_interruption(&snapshot).is_none());
+    }
+
+    #[test]
+    fn copied_playback_details_name_the_problem_but_not_the_song() {
+        let mut snapshot = tagcast_player::audio::Output::new(48_000).snapshot();
+        snapshot.phase = Phase::Failed(Failure::Network);
+        snapshot.route = Some(Route::Direct(Quality::Original));
+        snapshot.position = 83.0;
+        snapshot.duration = Some(296.0);
+        snapshot.source_rate = Some(44_100);
+        snapshot.recoveries = 3;
+        snapshot.recovery_cause = Some(Failure::Http(503));
+        let track: Track = serde_json::from_value(serde_json::json!({
+            "id": 987_654, "title": "Private title", "artist": "Private artist",
+            "album": "Private album", "album_id": 1, "disc": 1, "number": 1,
+            "seconds": 296.0, "path": "/128/secret/file", "mime": "audio/flac"
+        }))
+        .unwrap();
+        let details = playback_details(&snapshot, Some(&track));
+        let (_, rest) = details.split_once('\n').unwrap();
+        assert_eq!(
+            rest,
+            "Problem: The iBroadcast connection was interrupted\n\
+             Stream: direct, orig\n\
+             File: audio/flac, 44.1 kHz\n\
+             Position: 1:23 of 4:56\n\
+             Automatic attempts: 3, last one after: iBroadcast returned HTTP 503"
+        );
+        for private in ["Private", "secret", "987654"] {
+            assert!(!details.contains(private));
+        }
     }
 
     #[test]

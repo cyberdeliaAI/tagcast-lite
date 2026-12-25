@@ -42,7 +42,8 @@ use super::{
 };
 
 pub(super) use player_bar::{
-    format_name, play_button, playback_interruption, recovery_details, recovery_options,
+    format_name, play_button, playback_details, playback_interruption, recovery_details,
+    recovery_options,
 };
 pub(super) use search::SearchTab;
 pub(super) use sidebar::{TOOLBAR, TOOLBAR_START, TOOLBAR_WITH_SEARCH, WINDOW_BUTTONS, nav_item};
