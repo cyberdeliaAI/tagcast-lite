@@ -49,6 +49,6 @@ if [ "$status" -eq 0 ]; then
 else
     echo "BUILD FAILED ($status)" >> "$log"
     echo
-    echo "The build failed. Claude can read target/build.log."
+    echo "The build failed. The details are in target/build.log."
 fi
 finish "$status"

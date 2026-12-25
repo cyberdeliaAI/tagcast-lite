@@ -365,7 +365,7 @@ impl SettingsWindow {
         card(ui, |ui| {
             ui.add_space(14.0);
             ui.label(
-                RichText::new("Save your API key to use Last.fm Pro when opening Similar. That sends the artist’s name to Last.fm.")
+                RichText::new("Save your API key to use Last.fm Pro when opening Similar. That sends the artist’s name to Last.fm. The key stays on this computer after you sign out, until you remove it here.")
                     .font(regular(Size::SMALL))
                     .color(colors.muted),
             );
@@ -2168,7 +2168,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn every_bundled_theme_keeps_secondary_text_readable() {
+    fn every_bundled_theme_keeps_its_text_readable() {
         for palette in presets() {
             for dark in [false, true] {
                 let colors = palette.colors(dark);
@@ -2179,6 +2179,16 @@ mod tests {
                     ("accent", colors.accent_text, colors.sidebar),
                     ("accent", colors.accent_text, colors.bar),
                     ("accent", colors.accent_text, colors.surface),
+                    ("button", colors.on_accent, colors.accent),
+                    ("hovered button", colors.on_accent, colors.accent_hi),
+                    ("error", colors.error, colors.bg),
+                    ("error", colors.error, colors.sidebar),
+                    ("error", colors.error, colors.bar),
+                    ("error", colors.error, colors.surface),
+                    ("warning", colors.warn, colors.bg),
+                    ("warning", colors.warn, colors.sidebar),
+                    ("warning", colors.warn, colors.bar),
+                    ("warning", colors.warn, colors.surface),
                 ] {
                     let contrast = theme::contrast(text, surface);
                     assert!(

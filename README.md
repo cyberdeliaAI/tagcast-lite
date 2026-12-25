@@ -113,10 +113,14 @@ locally saved favourites, queue and listening history.
   picks. **Recommended albums** uses genres shared with a recently played album, based on your
   own library. **Refresh** finds a different selection. Open genres or release years from your
   recent listening, or choose **Show all** for the listening history or newest uploads.
+  **Continue listening** offers albums you left halfway in the last 30 days, and its play
+  button goes on with the song where you stopped. **Not heard in a while** brings back
+  albums you last heard 30 days ago or longer. Both appear once there is something in them.
   Right-click an album for the queue commands.
 - **Local mixes:** choose **New mix** on Home or Browse to combine a genre, release years
   and a minimum iBroadcast album rating. Saved mixes appear on Home for the signed-in
   account. Opening one finds songs in the current library and leaves the queue in place.
+  Use **More** on the page of a mix to rename or delete it.
 - **Sidebar:** Listen (Home, Now playing, Favourites, Recently played, Browse, Playlists)
   sits above Library (Songs, Albums, Compilations, Artists). **Compilations** shows albums
   with **Various Artists** as their album artist. Drag the sidebar's edge to resize it,
@@ -231,8 +235,12 @@ locally saved favourites, queue and listening history.
   **Settings → Playback** offer 96, 192, 256 and 320 kbps and Original. A change restarts the current
   track at the same position. If the stream stops and cannot resume, choose **Try again**
   to reopen the current position or **From the beginning** to start the same song over.
+  **Copy playback details** copies technical details for a bug report, without the song
+  or your account.
+- **Shortened names:** hover a title, artist or album that ends in … to read all of it.
 
 Volume, quality, shuffle, repeat, album and artist sort, and the window size are remembered.
+Lite reopens with the library window, also if you quit from the mini player or full-screen lyrics.
 
 In **Queue**, the current song stays in view until you scroll. Choose **Jump to current**
 to follow playback again.
@@ -260,7 +268,8 @@ choose **Play next** or **Add to queue**. Similar uses **Shared genres** by defa
 Saving a Last.fm API key in **Settings → Discovery** enables **Last.fm Pro** as the default
 source for Similar. Opening that tab sends the artist name to Last.fm and shows albums you own
 by similar artists. With a saved key, you can choose **Shared genres** or **Last.fm Pro**
-in Discovery settings. Removing the key switches Similar to **Shared genres**.
+in Discovery settings. Removing the key switches Similar to **Shared genres**. The key
+stays on this computer when you sign out, until you remove it.
 Choose **Start artist radio** on this
 tab to mix a random album by the artist with the recommendations. Lite replenishes
 the queue as you listen and reshuffles after every song has played. **Turn off radio**
@@ -293,7 +302,8 @@ Open **Settings → About → Updates** to check for a stable release. Automatic
 GitHub once a day and can be turned off. A dot on the settings gear opens the available
 update. Select **Download update** to prepare it while music plays, then **Install and
 restart** when you are ready to interrupt playback. Closing the app discards a staged
-direct download. Homebrew manages its own download cache.
+direct download. Homebrew manages its own download cache. Update checks and downloads use
+the proxy settings of your system.
 
 On macOS, a standalone bundle verifies the release archive, the Tagcast Lite Developer ID
 and the notarized app before swapping bundles. A Homebrew installation uses its existing
@@ -356,7 +366,9 @@ iBroadcast MPEG-TS/AAC path and falls back to the direct stream of the same
 bitrate when the segmented route fails. After a temporary network interruption
 Lite tries to restore the current track up to five times, waiting longer each
 time, for about 15 seconds in total. Ten seconds of playback restores the full
-number of attempts. Original may switch to 128 kbps
+number of attempts. A song that iBroadcast no longer has or refuses, or that Lite
+cannot decode, is skipped with a message. After three such songs in a row playback
+stops. Lite does not skip while **Repeat one** is on. Original may switch to 128 kbps
 when the source or decoder rejects that format. The now-playing bar shows the
 stream in use and any switch.
 
@@ -400,6 +412,9 @@ To get a double-clickable `Tagcast Lite.app` with the Tagcast icon:
 scripts/make-macos-app.sh
 open "target/release/Tagcast Lite.app"
 ```
+
+You can also double-click `Build Tagcast Lite.command` in Finder. It installs what is
+missing and shows the finished app.
 
 The script signs the app ad hoc. Set `CODESIGN_IDENTITY` to your Developer ID
 Application identity to sign it with that instead.

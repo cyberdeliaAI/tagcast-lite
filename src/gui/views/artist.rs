@@ -203,7 +203,7 @@ pub(in crate::gui) fn suggestions(
     tile_actions(catalog, events, actions);
 }
 
-fn card_actions(
+pub(super) fn card_actions(
     ui: &mut Ui,
     slot: usize,
     album: &catalog::Album,

@@ -1,6 +1,7 @@
 mod hls;
 
 use std::{
+    cell::Cell,
     collections::VecDeque,
     io::{self, Read, Seek, SeekFrom},
     sync::{Arc, Condvar, Mutex},
@@ -173,7 +174,9 @@ impl MediaRequest {
                 } else {
                     quality.value().into()
                 };
-                account.authorized(stop, |token| {
+                let sent = Cell::new(0);
+                let answer = account.authorized(stop, |token| {
+                    sent.set(sent.get() + 1);
                     let mut url = Url::parse(&format!("{STREAM}/{endpoint}/{file}"))
                         .map_err(|_| Failure::Security)?;
                     url.query_pairs_mut()
@@ -186,7 +189,13 @@ impl MediaRequest {
                         url.query_pairs_mut().append_pair("Expires", expires);
                     }
                     request(url)
-                })
+                });
+                // Refused again with a session that was renewed a moment ago.
+                if sent.get() > 1 {
+                    answer.map_err(refused)
+                } else {
+                    answer
+                }
             }
             Location::Fixture(fixture) => {
                 let url = if hls {
@@ -361,6 +370,14 @@ fn resource(base: &Url, reference: &str) -> Result<Url> {
         return Err(Failure::Security);
     }
     Ok(url)
+}
+
+/// For a refusal that is about the song, so that nobody is asked to sign in again.
+fn refused(failure: Failure) -> Failure {
+    match failure {
+        Failure::Auth => Failure::Refused,
+        other => other,
+    }
 }
 
 fn media_get(

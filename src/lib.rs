@@ -16,6 +16,8 @@ pub enum Failure {
     Network,
     Security,
     Auth,
+    /// iBroadcast accepts the session but not this one song.
+    Refused,
     PlaylistAuth,
     Http(u16),
     Unsupported,
@@ -31,6 +33,16 @@ impl Failure {
             Self::Network | Self::Http(408 | 500 | 502 | 503 | 504)
         )
     }
+
+    /// Whether another song could still play. A lost connection, an ended
+    /// session or a server that asks for patience would stop that one too.
+    pub fn concerns_song(&self) -> bool {
+        match self {
+            Self::Unsupported | Self::Refused => true,
+            Self::Http(status) => (400..500).contains(status) && !matches!(status, 408 | 429),
+            _ => false,
+        }
+    }
 }
 
 impl fmt::Display for Failure {
@@ -40,6 +52,7 @@ impl fmt::Display for Failure {
             Self::Network => f.write_str("The iBroadcast connection was interrupted"),
             Self::Security => f.write_str("Could not verify the secure iBroadcast connection"),
             Self::Auth => f.write_str("iBroadcast refused the session. Sign in again"),
+            Self::Refused => f.write_str("iBroadcast refused to play this song"),
             Self::PlaylistAuth => {
                 f.write_str("iBroadcast refused playlist access. Enable it again to continue.")
             }

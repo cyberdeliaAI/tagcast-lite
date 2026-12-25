@@ -140,9 +140,15 @@ struct OutputState {
     eof: bool,
     priming: bool,
     device_error: bool,
+    /// Since when the system reports errors without asking for more audio.
+    trouble: Option<Instant>,
     /// The most recent mono samples, kept only while a visualiser shows them.
     scope: Option<VecDeque<f32>>,
 }
+
+/// How long the system may stay silent after an error before the output is lost.
+/// ALSA also reports hiccups that it recovers from.
+const SILENCE_LIMIT: Duration = Duration::from_secs(2);
 
 /// How many recent samples the visualiser gets.
 pub const SCOPE: usize = 2048;
@@ -181,6 +187,7 @@ impl Output {
             eof: false,
             priming: true,
             device_error: false,
+            trouble: None,
             scope: None,
         };
         Self {
@@ -213,7 +220,10 @@ impl Output {
     }
 
     pub fn snapshot(&self) -> Snapshot {
-        let state = self.state.lock().unwrap();
+        let mut state = self.state.lock().unwrap();
+        state.device_error |= state
+            .trouble
+            .is_some_and(|since| since.elapsed() >= SILENCE_LIMIT);
         let phase = if state.device_error {
             Phase::Failed(Failure::Invalid("The audio output became unavailable"))
         } else {
@@ -388,6 +398,7 @@ impl Output {
         let Some(mut state) = self.callback_state() else {
             return 0;
         };
+        state.trouble = None;
         if state.device_error || state.paused {
             return 0;
         }
@@ -450,6 +461,16 @@ impl Output {
             }
         }
         count
+    }
+
+    fn stream_error(&self, error: &cpal::StreamError) {
+        let mut state = self.state.lock().unwrap();
+        match error {
+            cpal::StreamError::DeviceNotAvailable => state.device_error = true,
+            cpal::StreamError::BackendSpecific { .. } => {
+                state.trouble.get_or_insert_with(Instant::now);
+            }
+        }
     }
 
     #[doc(hidden)]
@@ -518,9 +539,7 @@ fn device_stream<T: SizedSample + FromSample<f32>>(
                 }
             });
         },
-        move |_| {
-            errors.state.lock().unwrap().device_error = true;
-        },
+        move |error| errors.stream_error(&error),
         None,
     )
 }
@@ -1522,6 +1541,41 @@ mod tests {
             play_through(20, |n| (!(1..=3).contains(&n)).then_some(15 * 16_000));
         assert_eq!(state.phase, Phase::Ended, "{state:?}");
         assert!(requests >= 5);
+    }
+
+    #[test]
+    fn a_hiccup_of_the_audio_system_does_not_lose_the_output() {
+        let hiccup = || cpal::StreamError::BackendSpecific {
+            err: cpal::BackendSpecificError {
+                description: "`alsa::poll()` spuriously returned".into(),
+            },
+        };
+        let long_ago = |out: &Output| {
+            let mut state = out.state.lock().unwrap();
+            let since = state.trouble.as_mut().unwrap();
+            *since = since.checked_sub(SILENCE_LIMIT).unwrap();
+        };
+        let out = Output::new(48_000);
+        let mut block = [[0.0; 2]; 64];
+        out.stream_error(&hiccup());
+        assert!(!out.snapshot().device_error);
+        // The system asks for audio again, also when playback is paused.
+        out.pause(true);
+        out.render_fixture(&mut block);
+        assert!(out.state.lock().unwrap().trouble.is_none());
+
+        // A second error does not start the wait again.
+        out.stream_error(&hiccup());
+        long_ago(&out);
+        out.stream_error(&hiccup());
+        assert!(out.snapshot().device_error);
+        // The window has said so by now, so it stays that way until Reconnect.
+        out.render_fixture(&mut block);
+        assert!(out.snapshot().device_error);
+
+        let out = Output::new(48_000);
+        out.stream_error(&cpal::StreamError::DeviceNotAvailable);
+        assert!(out.snapshot().device_error);
     }
 
     #[test]

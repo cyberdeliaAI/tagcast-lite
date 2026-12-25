@@ -587,8 +587,8 @@ impl App {
             lyrics,
             dialog: self.playlists.is_open(),
             // As the top bar's back button: Back leaves full-screen lyrics and Now playing first.
-            back: lyrics || self.now_open || !self.history.is_empty(),
-            forward: !lyrics && !self.forward.is_empty(),
+            back: lyrics || self.account.now_open || !self.account.history.is_empty(),
+            forward: !lyrics && !self.account.forward.is_empty(),
             track: entry.is_some(),
             title: entry.map(|entry| entry.track.title.clone()),
             playing: self.now().1,
@@ -596,7 +596,7 @@ impl App {
             repeat: self.settings.repeat,
             sidebar_hidden: self.settings.sidebar_hidden,
             up_next: self.settings.queue_panel,
-            now_playing: self.now_open,
+            now_playing: self.account.now_open,
             mini: self.mini.active(),
         }
     }

@@ -54,6 +54,13 @@ pub struct Colors {
 impl Colors {
     pub fn new(swatches: Swatches, dark: bool) -> Self {
         let rgb = |[r, g, b]: [u8; 3]| Color32::from_rgb(r, g, b);
+        let panels = [
+            swatches.bg,
+            swatches.sidebar,
+            swatches.bar,
+            swatches.surface,
+        ]
+        .map(rgb);
         Self {
             bg: rgb(swatches.bg),
             sidebar: rgb(swatches.sidebar),
@@ -70,14 +77,14 @@ impl Colors {
             play: rgb(swatches.play),
             on_accent: rgb(swatches.on_accent),
             warn: if dark {
-                Color32::from_rgb(240, 180, 90)
+                legible(Color32::from_rgb(240, 180, 90), Color32::WHITE, panels)
             } else {
-                Color32::from_rgb(130, 73, 16)
+                legible(Color32::from_rgb(130, 73, 16), Color32::BLACK, panels)
             },
             error: if dark {
-                Color32::from_rgb(242, 124, 124)
+                legible(Color32::from_rgb(242, 124, 124), Color32::WHITE, panels)
             } else {
-                Color32::from_rgb(163, 42, 53)
+                legible(Color32::from_rgb(163, 42, 53), Color32::BLACK, panels)
             },
         }
     }
@@ -106,6 +113,14 @@ fn luminance(color: Color32) -> f32 {
 pub fn contrast(a: Color32, b: Color32) -> f32 {
     let (a, b) = (luminance(a), luminance(b));
     (a.max(b) + 0.05) / (a.min(b) + 0.05)
+}
+
+/// `ink`, moved towards `end` until it reads on every one of the `panels`.
+fn legible(ink: Color32, end: Color32, panels: [Color32; 4]) -> Color32 {
+    (0..=20)
+        .map(|step| ink.lerp_to_gamma(end, step as f32 / 20.0))
+        .find(|ink| panels.iter().all(|panel| contrast(*ink, *panel) >= 4.5))
+        .unwrap_or(ink)
 }
 
 pub fn control_ink(preferred: Color32, background: Color32) -> Color32 {
@@ -1339,6 +1354,22 @@ pub fn clipped(
     let rect = Rect::from_min_size(pos, galley.size());
     painter.galley(pos, galley, color);
     rect
+}
+
+/// Shows `text` in full while the pointer rests on `rect`, if [`clipped`] or
+/// [`line`] shortened it there to fit `width`. Call it after adding a link in
+/// the same place, which would otherwise keep the pointer to itself.
+pub fn full_text(ui: &Ui, rect: Rect, text: &str, font: FontId, width: f32) {
+    if !ui.rect_contains_pointer(rect) {
+        return;
+    }
+    let whole = ui
+        .painter()
+        .layout_no_wrap(text.to_owned(), font, Color32::PLACEHOLDER);
+    if whole.size().x > width {
+        let id = ui.scope_id().with(("full-text", text));
+        ui.interact(rect, id, Sense::hover()).on_hover_text(text);
+    }
 }
 
 /// Lays out single-line text that ends in an ellipsis when it does not fit.
