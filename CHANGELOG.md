@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.9.0
 
 Playback that recovers from longer interruptions and plays on past broken songs, several songs at once, and a Home page that remembers where you stopped.
 
