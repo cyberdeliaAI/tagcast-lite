@@ -98,15 +98,11 @@ fn page_header_in(
     } else {
         slot.right()
     };
-    let title = theme::line(
-        ui.painter(),
-        title,
-        strong(Size::TITLE),
-        colors.text,
-        (right - slot.left()).max(8.0),
-    );
+    let (text, width) = (title, (right - slot.left()).max(8.0));
+    let title = theme::line(ui.painter(), text, strong(Size::TITLE), colors.text, width);
     let top = slot.center().y - title.size().y / 2.0;
     let title = label_at(ui, "page-title", pos2(slot.left(), top), title);
+    theme::full_text(ui, title, text, strong(Size::TITLE), width);
     let left = title.right() + 12.0;
     if !subtitle.is_empty() && right - left > 40.0 {
         let subtitle = theme::line(

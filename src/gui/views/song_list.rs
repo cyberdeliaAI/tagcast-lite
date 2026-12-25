@@ -629,16 +629,17 @@ pub(super) fn track_row(
     let starred = state.favourite != Favourite::No;
     let (title_range, artist_range, album_range) = cols.text(hovered || focused || starred);
     let split = catalog::edition_start(&track.title).unwrap_or(track.title.len());
-    theme::clipped_split(
+    let title = theme::clipped_split(
         &painter,
         pos2(title_range.min, y - 8.5),
         &track.title,
         split,
-        title_font,
+        title_font.clone(),
         title_color,
         colors.faint,
         title_range.span(),
     );
+    theme::full_text(ui, title, &track.title, title_font, title_range.span());
 
     let link = |range: Option<Rangef>, label: &str, key: &str, enabled: bool| -> bool {
         let Some(range) = range else { return false };
@@ -650,6 +651,7 @@ pub(super) fn track_row(
             muted,
             range.span(),
         );
+        theme::full_text(ui, shown, label, font.clone(), range.span());
         if !enabled || !buttons {
             return false;
         }

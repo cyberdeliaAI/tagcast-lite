@@ -58,7 +58,7 @@ impl App {
                 theme::cover(ui.painter(), cover, texture, 6);
                 let x = cover.right() + 11.0;
                 let width = rect.right() - x - if playing { 34.0 } else { 10.0 };
-                clipped(
+                let title = clipped(
                     ui.painter(),
                     pos2(x, rect.center().y - 18.0),
                     &track.title,
@@ -66,6 +66,7 @@ impl App {
                     colors.accent_text,
                     width,
                 );
+                theme::full_text(ui, title, &track.title, strong(Size::BODY), width);
                 let artist = catalog::artist_label(&track.artist);
                 let line = if track.album.is_empty() {
                     artist.to_owned()
@@ -246,7 +247,7 @@ impl App {
                         theme::cover(painter, cover, texture, 5);
                         let x = cover.right() + 10.0;
                         let text_width = rect.right() - x - 48.0;
-                        clipped(
+                        let title = clipped(
                             painter,
                             pos2(x, rect.center().y - 17.0),
                             &track.title,
@@ -254,6 +255,7 @@ impl App {
                             colors.text,
                             text_width,
                         );
+                        theme::full_text(ui, title, &track.title, regular(Size::BODY), text_width);
                         clipped(
                             painter,
                             pos2(x, rect.center().y + 2.0),

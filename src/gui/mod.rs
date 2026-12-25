@@ -2873,7 +2873,11 @@ impl eframe::App for App {
     }
 
     fn save(&mut self, storage: &mut dyn eframe::Storage) {
-        eframe::set_value(storage, "mini-return-window", &self.mini.library_window);
+        mini::store_window(
+            storage,
+            self.mini.library_window,
+            self.now.lyrics_fullscreen(),
+        );
         eframe::set_value(storage, "mini-on-top", &self.mini.on_top);
         eframe::set_value(storage, "update-cache", &self.updates.cache);
         eframe::set_value(storage, "settings", &self.settings);

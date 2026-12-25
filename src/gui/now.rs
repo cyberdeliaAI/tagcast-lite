@@ -107,6 +107,8 @@ pub(super) struct NowState {
     focus: Option<LyricsFocus>,
     /// When the listener last scrolled the lyrics; following waits a moment after.
     scrolled: Option<Instant>,
+    /// Where the lyrics were scrolled to in the previous frame.
+    lyrics_offset: f32,
 }
 
 impl NowState {
@@ -119,6 +121,13 @@ impl NowState {
 
     pub fn lyrics_focused(&self) -> bool {
         self.focus.is_some()
+    }
+
+    /// Whether the window fills the screen only for the lyrics.
+    pub fn lyrics_fullscreen(&self) -> bool {
+        self.focus
+            .as_ref()
+            .is_some_and(|focus| !focus.already_fullscreen)
     }
 
     pub fn open_lyrics_focus(&mut self, ctx: &egui::Context) {
@@ -883,7 +892,7 @@ impl App {
                 .now
                 .scrolled
                 .is_none_or(|at| at.elapsed() > Duration::from_secs(4));
-        egui::ScrollArea::vertical()
+        let scrolled = egui::ScrollArea::vertical()
             .id_salt(("synced-lyrics", self.now.track))
             // With reduced motion the next line jumps into place.
             .animated(!theme::reduced_motion(ui.ctx()))
@@ -946,6 +955,15 @@ impl App {
                 }
                 ui.add_space(rect.height() * 0.4);
             });
+        // Dragging the scroll bar counts as scrolling by hand too.
+        let offset = scrolled.state.clamped_offset().y;
+        let held = ui.input(|i| {
+            i.pointer.primary_down() && i.pointer.press_origin().is_some_and(|at| rect.contains(at))
+        });
+        if held && offset != self.now.lyrics_offset {
+            self.now.scrolled = Some(Instant::now());
+        }
+        self.now.lyrics_offset = offset;
         ui.ctx().request_repaint_after(Duration::from_millis(250));
     }
 
@@ -1091,7 +1109,7 @@ impl App {
         } else {
             rect.center().y - 17.0
         };
-        clipped(
+        let title = clipped(
             painter,
             pos2(x, title_y),
             &track.title,
@@ -1103,6 +1121,7 @@ impl App {
             },
             width,
         );
+        theme::full_text(ui, title, &track.title, strong(Size::BODY), width);
         if !detail.is_empty() {
             clipped(
                 painter,

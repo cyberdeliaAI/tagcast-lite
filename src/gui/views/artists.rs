@@ -186,11 +186,10 @@ fn artist_card(
         colors.text,
         width,
     );
-    painter.galley(
-        pos2(rect.center().x - name.size().x / 2.0, image.bottom() + 9.0),
-        name,
-        colors.text,
-    );
+    let name_at = pos2(rect.center().x - name.size().x / 2.0, image.bottom() + 9.0);
+    let shown = Rect::from_min_size(name_at, name.size());
+    painter.galley(name_at, name, colors.text);
+    theme::full_text(ui, shown, &artist.name, strong(Size::BODY), width);
     painter.text(
         pos2(rect.center().x, image.bottom() + 29.0),
         Align2::CENTER_TOP,

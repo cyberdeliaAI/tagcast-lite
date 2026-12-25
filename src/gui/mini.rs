@@ -7,12 +7,62 @@ const MINI_SIZE: egui::Vec2 = vec2(420.0, 136.0);
 const MINI_MIN: egui::Vec2 = vec2(360.0, 136.0);
 const COVER: f32 = 88.0;
 
-#[derive(Clone, Copy, Serialize, Deserialize)]
+#[derive(Clone, Copy)]
 pub(super) struct LibraryWindow {
     size: egui::Vec2,
     position: Option<egui::Pos2>,
     maximized: bool,
     fullscreen: bool,
+    /// Pixels per point of the monitor, and with the interface zoom on top.
+    scale: f32,
+    pixels_per_point: f32,
+}
+
+/// What eframe stores about the window to open it the same way next time.
+#[derive(Serialize, Deserialize)]
+struct StoredWindow {
+    normal_geometry: StoredGeometry,
+    fullscreen: bool,
+    maximized: bool,
+}
+
+#[derive(Serialize, Deserialize)]
+struct StoredGeometry {
+    outer_position_pixels: Option<egui::Pos2>,
+    scale_factor: f32,
+    inner_size_points: egui::Vec2,
+}
+
+/// The mini player and the full-screen lyrics belong to a moment. Lite opens
+/// again with the window from before them, also when it quits from there.
+pub(super) fn store_window(
+    storage: &mut dyn eframe::Storage,
+    library: Option<LibraryWindow>,
+    lyrics_fullscreen: bool,
+) {
+    const KEY: &str = "window";
+    if library.is_none() && !lyrics_fullscreen {
+        return;
+    }
+    // eframe has just written this. Leave it alone if a newer one reads otherwise.
+    let Some(mut stored) = eframe::get_value::<StoredWindow>(storage, KEY) else {
+        return;
+    };
+    if let Some(window) = library {
+        stored.fullscreen = window.fullscreen;
+        stored.maximized = window.maximized;
+        stored.normal_geometry = StoredGeometry {
+            outer_position_pixels: window
+                .position
+                .map(|at| (at.to_vec2() * window.pixels_per_point).to_pos2()),
+            scale_factor: window.scale,
+            inner_size_points: window.size,
+        };
+    }
+    if lyrics_fullscreen {
+        stored.fullscreen = false;
+    }
+    eframe::set_value(storage, KEY, &stored);
 }
 
 impl LibraryWindow {
@@ -28,14 +78,16 @@ impl LibraryWindow {
                 position: v.outer_rect.map(|r| r.min),
                 maximized: v.maximized.unwrap_or(false),
                 fullscreen: v.fullscreen.unwrap_or(false),
+                scale: v.native_pixels_per_point.unwrap_or(1.0),
+                pixels_per_point: i.pixels_per_point(),
             }
         })
     }
 
-    fn restore(self, ctx: &egui::Context, restore_position: bool) {
+    fn restore(self, ctx: &egui::Context) {
         ctx.send_viewport_cmd(Cmd::MinInnerSize(FULL_MIN));
         ctx.send_viewport_cmd(Cmd::InnerSize(self.size));
-        if restore_position && let Some(pos) = self.position {
+        if let Some(pos) = self.position {
             ctx.send_viewport_cmd(Cmd::OuterPosition(pos));
         }
         if self.maximized {
@@ -52,7 +104,6 @@ pub(super) struct MiniPlayer {
     /// Only set while the compact view is open.
     pub(super) library_window: Option<LibraryWindow>,
     pending_resize: bool,
-    restore_at_start: Option<LibraryWindow>,
     /// Keeps the compact window above other windows. The library window never floats.
     pub(super) on_top: bool,
 }
@@ -60,9 +111,6 @@ pub(super) struct MiniPlayer {
 impl MiniPlayer {
     pub(super) fn new(storage: Option<&dyn eframe::Storage>) -> Self {
         Self {
-            restore_at_start: storage
-                .and_then(|s| eframe::get_value(s, "mini-return-window"))
-                .flatten(),
             on_top: storage
                 .and_then(|s| eframe::get_value(s, "mini-on-top"))
                 .unwrap_or(false),
@@ -77,7 +125,7 @@ impl MiniPlayer {
         if let Some(window) = self.library_window.take() {
             self.pending_resize = false;
             ctx.send_viewport_cmd(Cmd::WindowLevel(egui::WindowLevel::Normal));
-            window.restore(ctx, true);
+            window.restore(ctx);
         } else {
             let window = LibraryWindow::capture(ctx);
             self.library_window = Some(window);
@@ -109,10 +157,6 @@ impl MiniPlayer {
     }
 
     pub(super) fn update(&mut self, ctx: &egui::Context) {
-        if let Some(window) = self.restore_at_start.take() {
-            // Keep the OS-selected monitor if the display setup changed since closing.
-            window.restore(ctx, false);
-        }
         if self.pending_resize {
             if ctx.input(|i| {
                 i.viewport().fullscreen == Some(true) || i.viewport().maximized == Some(true)
@@ -339,12 +383,46 @@ mod tests {
         assert_eq!(library, [egui::WindowLevel::Normal]);
     }
 
+    #[derive(Default)]
+    struct Stored(std::collections::HashMap<String, String>);
+
+    impl eframe::Storage for Stored {
+        fn get_string(&self, key: &str) -> Option<String> {
+            self.0.get(key).cloned()
+        }
+        fn set_string(&mut self, key: &str, value: String) {
+            self.0.insert(key.to_owned(), value);
+        }
+        fn remove_string(&mut self, key: &str) {
+            self.0.remove(key);
+        }
+        fn flush(&mut self) {}
+    }
+
+    /// What eframe 0.37 writes for a window of 420 by 136 on a Retina display.
+    fn stored(fullscreen: bool) -> Stored {
+        let text = format!(
+            "(normal_geometry:(outer_position_pixels:Some((x:2400.0,y:1500.0)),scale_factor:2.0,\
+             inner_size_points:(x:420.0,y:136.0)),fullscreen:{fullscreen},maximized:false)"
+        );
+        Stored([("window".to_owned(), text)].into())
+    }
+
+    fn reopened(storage: &Stored) -> StoredWindow {
+        eframe::get_value(storage, "window").unwrap()
+    }
+
     #[test]
-    fn closing_in_mini_mode_preserves_the_library_window_for_the_next_launch() {
+    fn closing_in_mini_mode_reopens_the_library_window_where_it_was() {
         let mut input = egui::RawInput::default();
         let size = vec2(1024.0, 680.0);
         let viewport = input.viewports.entry(egui::ViewportId::ROOT).or_default();
-        viewport.inner_rect = Some(egui::Rect::from_min_size(pos2(80.0, 100.0), size));
+        viewport.inner_rect = Some(egui::Rect::from_min_size(pos2(80.0, 128.0), size));
+        viewport.outer_rect = Some(egui::Rect::from_min_size(
+            pos2(80.0, 100.0),
+            size + vec2(0.0, 28.0),
+        ));
+        viewport.native_pixels_per_point = Some(2.0);
         let ctx = egui::Context::default();
         let mut mini = MiniPlayer::default();
         let mut compact = ctx.run_ui(input, |ui| mini.toggle(ui.ctx()));
@@ -355,19 +433,29 @@ mod tests {
                 .iter()
                 .any(|cmd| matches!(cmd, Cmd::InnerSize(s) if *s == MINI_SIZE))
         );
-        let mut reopened = MiniPlayer {
-            restore_at_start: mini.library_window,
-            ..Default::default()
-        };
-        let mut restored = ctx.run_ui(Default::default(), |ui| reopened.update(ui.ctx()));
-        restored.textures_delta.clear();
-        assert!(!reopened.active());
-        assert!(
-            restored.viewport_output[&egui::ViewportId::ROOT]
-                .commands
-                .iter()
-                .any(|cmd| matches!(cmd, Cmd::InnerSize(s) if *s == size))
+        let mut storage = stored(false);
+        store_window(&mut storage, mini.library_window, false);
+        let window = reopened(&storage);
+        assert_eq!(window.normal_geometry.inner_size_points, size);
+        assert_eq!(
+            window.normal_geometry.outer_position_pixels,
+            Some(pos2(160.0, 200.0))
         );
-        assert!(reopened.restore_at_start.is_none());
+        assert_eq!(window.normal_geometry.scale_factor, 2.0);
+    }
+
+    #[test]
+    fn quitting_from_full_screen_lyrics_reopens_a_normal_window() {
+        let mut storage = stored(true);
+        store_window(&mut storage, None, false);
+        assert!(reopened(&storage).fullscreen);
+        store_window(&mut storage, None, true);
+        let window = reopened(&storage);
+        assert!(!window.fullscreen);
+        assert_eq!(window.normal_geometry.inner_size_points, vec2(420.0, 136.0));
+        // Unknown contents stay as they are.
+        let mut other = Stored([("window".to_owned(), "(width:4)".to_owned())].into());
+        store_window(&mut other, None, true);
+        assert_eq!(other.0["window"], "(width:4)");
     }
 }
