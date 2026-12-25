@@ -365,7 +365,7 @@ impl SettingsWindow {
         card(ui, |ui| {
             ui.add_space(14.0);
             ui.label(
-                RichText::new("Save your API key to use Last.fm Pro when opening Similar. That sends the artist’s name to Last.fm.")
+                RichText::new("Save your API key to use Last.fm Pro when opening Similar. That sends the artist’s name to Last.fm. The key stays on this computer after you sign out, until you remove it here.")
                     .font(regular(Size::SMALL))
                     .color(colors.muted),
             );

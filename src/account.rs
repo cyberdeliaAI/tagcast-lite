@@ -810,6 +810,34 @@ pub fn data_dir() -> Option<PathBuf> {
     Some(base.join("tagcast-player"))
 }
 
+/// Removes what the player no longer needs from its own folder: files that it
+/// was still writing when it quit, and library snapshots of client IDs that have
+/// not been used for a month. A snapshot only saves downloading the library.
+pub fn tidy_data_dir(folder: &std::path::Path, client_id: Option<&str>) {
+    const HOUR: Duration = Duration::from_secs(60 * 60);
+    const MONTH: Duration = Duration::from_secs(30 * 24 * 60 * 60);
+    let current = format!("library-{}.json", client_id.unwrap_or(CLIENT_ID));
+    for entry in fs::read_dir(folder).into_iter().flatten().flatten() {
+        let (name, details) = (entry.file_name(), entry.metadata());
+        let Some(name) = name.to_str() else { continue };
+        let Some(age) = details
+            .ok()
+            .filter(fs::Metadata::is_file)
+            .and_then(|file| file.modified().ok()?.elapsed().ok())
+        else {
+            continue;
+        };
+        // The names that `tempfile` gives in `stage_private`.
+        let unfinished = name.strip_prefix(".tmp").is_some_and(|rest| {
+            rest.len() == 6 && rest.bytes().all(|byte| byte.is_ascii_alphanumeric())
+        });
+        let snapshot = name.starts_with("library-") && name.ends_with(".json") && name != current;
+        if (unfinished && age > HOUR) || (snapshot && age > MONTH) {
+            let _ = fs::remove_file(entry.path());
+        }
+    }
+}
+
 fn private_file(client: &str, kind: &str) -> Option<PathBuf> {
     if client.is_empty()
         || client.len() > 128
@@ -1892,5 +1920,46 @@ mod tests {
         assert_eq!(portraits.len(), 2);
         assert_eq!(portraits["bjork"], 40);
         assert_eq!(portraits["the cure"], 50);
+    }
+
+    #[test]
+    fn tidying_removes_only_unfinished_files_and_forgotten_snapshots() {
+        let folder = tempfile::tempdir().unwrap();
+        let days = |days: u64| Duration::from_secs(days * 24 * 60 * 60);
+        let old = [
+            ".tmpAb12Cd",
+            ".tmpNotOurs",
+            "library-current.json",
+            "library-former.json",
+            "listening-1.json",
+            "credentials-former.json",
+            "lastfm-key",
+        ];
+        for (name, age) in old
+            .map(|name| (name, days(40)))
+            .into_iter()
+            .chain([(".tmpEf34Gh", days(0)), ("library-other.json", days(20))])
+        {
+            let file = File::create(folder.path().join(name)).unwrap();
+            file.set_modified(SystemTime::now() - age).unwrap();
+        }
+        tidy_data_dir(folder.path(), Some("current"));
+        let mut left: Vec<_> = fs::read_dir(folder.path())
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+            .collect();
+        left.sort();
+        assert_eq!(
+            left,
+            [
+                ".tmpEf34Gh",
+                ".tmpNotOurs",
+                "credentials-former.json",
+                "lastfm-key",
+                "library-current.json",
+                "library-other.json",
+                "listening-1.json",
+            ]
+        );
     }
 }

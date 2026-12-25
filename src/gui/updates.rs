@@ -19,6 +19,7 @@ const REPOSITORY: &str = "https://github.com/cyberdeliaAI/tagcast-lite";
 const API: &str = "https://api.github.com/repos/cyberdeliaAI/tagcast-lite/releases/latest";
 const DAY: u64 = 24 * 60 * 60;
 const LIMIT: u64 = 64 * 1024 * 1024;
+const DOWNLOAD_LIMIT: Duration = Duration::from_secs(60 * 60);
 const CURRENT: &str = env!("CARGO_PKG_VERSION");
 type Result<T> = std::result::Result<T, String>;
 
@@ -103,7 +104,6 @@ impl Release {
 
 fn client() -> Result<Client> {
     Client::builder()
-        .no_proxy()
         .https_only(true)
         .redirect(Policy::custom(|attempt| {
             let url = attempt.url();
@@ -125,6 +125,8 @@ fn client() -> Result<Client> {
             }
         }))
         .connect_timeout(Duration::from_secs(5))
+        // A connection that stops sending fails here. A slow one may take its time.
+        .read_timeout(Duration::from_secs(30))
         .user_agent(concat!("Tagcast-Lite/", env!("CARGO_PKG_VERSION")))
         .build()
         .map_err(|_| "Could not start the update connection".into())
@@ -164,7 +166,7 @@ async fn download(
     );
     let response = client
         .get(url)
-        .timeout(Duration::from_secs(160))
+        .timeout(DOWNLOAD_LIMIT)
         .send()
         .await
         .map_err(|_| "Could not download the update")?;

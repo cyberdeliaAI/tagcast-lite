@@ -19,6 +19,7 @@ mod queue_scroll;
 mod radio;
 mod sound;
 mod theme;
+mod unplayable;
 mod updates;
 mod views;
 
@@ -43,7 +44,7 @@ use tagcast_player::{
     APP_NAME, CancellationToken, Failure, Result,
     account::{
         Account, Http, LibraryUpdate, Session, Track, data_dir, logout, playlist_edit::Refresh,
-        write_private_once,
+        tidy_data_dir, write_private_once,
     },
     audio::{self, NextTrack, Output, Phase, Player},
     transport::{MediaRequest, Quality},
@@ -349,7 +350,11 @@ pub fn run(options: Options) -> std::result::Result<(), Box<dyn Error>> {
     let shared = true;
     let mut running = match data_dir().filter(|_| shared) {
         Some(folder) => match instance::start(&folder, Duration::from_secs(10)) {
-            Start::Only(running) => running,
+            Start::Only(running) => {
+                let client_id = options.client_id.clone();
+                thread::spawn(move || tidy_data_dir(&folder, client_id.as_deref()));
+                running
+            }
             Start::Shown => return Ok(()),
             Start::NoAnswer => return no_answer(),
         },
@@ -630,6 +635,11 @@ pub enum Action {
     /// the back arrow only appears after following a link from there.
     Show(Page),
     SaveMix(mixes::Mix),
+    RenameMix {
+        from: String,
+        to: String,
+    },
+    DeleteMix(String),
     Back,
     /// Returns to the page that `Back` left, as in a browser.
     Forward,
@@ -792,6 +802,8 @@ struct AccountState {
     collection_rows: Option<(Collection, Arc<Vec<usize>>)>,
     mix_draft: mixes::Draft,
     mix_rows: Option<Arc<Vec<usize>>>,
+    /// The saved mix on the page is being renamed or deleted.
+    mix_edit: Option<mixes::Edit>,
     /// The random albums on Home, kept until Shuffle again or a new library.
     home_picks: Option<Vec<usize>>,
     ordered_album: bool,
@@ -858,6 +870,7 @@ pub struct App {
     discovery: discovery::Panel,
     playlists_list_view: bool,
     ending_handled: bool,
+    unplayable: unplayable::Unplayable,
     settings: Settings,
     search_focus: bool,
     song_sort: (SongSort, bool),
@@ -955,6 +968,7 @@ impl App {
             discovery: Default::default(),
             playlists_list_view: false,
             ending_handled: false,
+            unplayable: Default::default(),
             settings,
             search_focus: false,
             song_sort: (SongSort::Artist, false),
@@ -1601,6 +1615,39 @@ impl App {
         }
     }
 
+    /// Goes on with the next song when iBroadcast cannot deliver this one.
+    fn skip_unplayable(&mut self, snapshot: &audio::Snapshot) {
+        if snapshot.listened >= 10.0 {
+            self.unplayable.heard();
+        }
+        let Some(entry) = self.queue.current_entry() else {
+            return;
+        };
+        if self.ending_handled
+            || entry.uid != snapshot.track_key
+            || !matches!(snapshot.phase, Phase::Failed(_))
+        {
+            return;
+        }
+        let title = entry.track.title.clone();
+        self.ending_handled = true;
+        let more = self.settings.repeat != Repeat::One
+            && (self.queue.next_entry().is_some()
+                || self.account.radio.is_some()
+                || self.settings.repeat == Repeat::All && self.queue.items.len() > 1);
+        match self.unplayable.failed(snapshot, more) {
+            unplayable::Next::Stay => {}
+            unplayable::Next::Skip => {
+                self.notify(format!("Skipped “{title}”, which cannot be played"));
+                self.next(false);
+                self.mark_listening();
+            }
+            unplayable::Next::GiveUp => {
+                self.notify("Playback stopped after three songs that cannot be played");
+            }
+        }
+    }
+
     fn previous(&mut self) {
         let position = self.player.output.snapshot().position;
         // Restart the track, or go back one when it has only just started.
@@ -1675,6 +1722,8 @@ impl App {
                     self.go(page);
                 }
             }
+            Action::RenameMix { from, to } => self.rename_mix(&from, &to),
+            Action::DeleteMix(name) => self.delete_mix(&name),
             Action::Back => self.back(),
             Action::Forward => self.forward(),
             Action::Play {
@@ -2100,6 +2149,45 @@ impl App {
     }
 
     /// Opens a page from the sidebar and starts a new history there.
+    fn rename_mix(&mut self, from: &str, to: &str) {
+        let Ok(to) = mixes::new_name(to, from, &self.listening.mixes) else {
+            return;
+        };
+        let Some(mix) = self.listening.mixes.iter_mut().find(|m| m.name == from) else {
+            return;
+        };
+        mix.name.clone_from(&to);
+        let (old, new) = (Page::Mix(from.into()), Page::Mix(to));
+        let account = &mut self.account;
+        for page in std::iter::once(&mut account.page)
+            .chain(account.history.iter_mut().map(|visit| &mut visit.page))
+            .chain(account.forward.iter_mut().map(|visit| &mut visit.page))
+        {
+            if *page == old {
+                page.clone_from(&new);
+            }
+        }
+        self.mark_listening();
+        self.flush_listening();
+    }
+
+    fn delete_mix(&mut self, name: &str) {
+        self.listening.mixes.retain(|mix| mix.name != name);
+        let gone = Page::Mix(name.into());
+        self.account.history.retain(|visit| visit.page != gone);
+        if self.account.page == gone {
+            if self.account.history.is_empty() {
+                self.show(Page::Home);
+            } else {
+                self.back();
+            }
+        }
+        self.account.forward.retain(|visit| visit.page != gone);
+        self.mark_listening();
+        self.flush_listening();
+        self.notify(format!("Deleted “{name}”"));
+    }
+
     fn mixes_available(&self) -> bool {
         self.fixture
             || (!self.listening_owner.is_empty()
@@ -2111,6 +2199,7 @@ impl App {
 
     pub fn show(&mut self, page: Page) {
         self.account.mix_rows = None;
+        self.account.mix_edit = None;
         self.now.close_lyrics_focus(&self.ctx);
         self.account.now_open = false;
         if self.account.page == Page::Search {
@@ -2130,6 +2219,7 @@ impl App {
             return;
         }
         self.account.mix_rows = None;
+        self.account.mix_edit = None;
         self.discovery.leave();
         let visit = self.visit(self.account.page.clone(), now_open);
         remember(&mut self.account.history, visit);
@@ -2178,6 +2268,7 @@ impl App {
 
     fn restore(&mut self, visit: Visit) {
         self.account.mix_rows = None;
+        self.account.mix_edit = None;
         self.discovery.leave();
         if self.account.page == Page::Search {
             self.account.query.clear();
@@ -2478,9 +2569,11 @@ impl eframe::App for App {
         }
         if snapshot.phase == Phase::Ended && !snapshot.paused && !self.ending_handled {
             self.ending_handled = true;
+            self.unplayable.heard();
             self.next(false);
             self.mark_listening();
         }
+        self.skip_unplayable(&snapshot);
         if let Some((target, at)) = self.seeking
             && (at.elapsed() > Duration::from_secs(4)
                 || snapshot.note.is_some()

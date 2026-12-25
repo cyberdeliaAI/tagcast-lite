@@ -13,7 +13,7 @@ use mpeg2ts_reader::{
 };
 use symphonia::core::io::MediaSource;
 
-use super::{MediaRequest, Quality, fault, media_get, resource};
+use super::{MediaRequest, Quality, fault, media_get, refused, resource};
 use crate::{CancellationToken, Failure, Result, Url, account::Http};
 
 const PLAYLIST_LIMIT: usize = 512 * 1024;
@@ -116,7 +116,8 @@ fn parse(http: &Http, stop: &CancellationToken, response: reqwest::Response) -> 
 }
 
 fn load(http: &Http, stop: &CancellationToken, url: &Url) -> Result<MediaPlaylist> {
-    let response = media_get(http, stop, url.clone(), None)?;
+    // These addresses carry their own signature, which can run out.
+    let response = media_get(http, stop, url.clone(), None).map_err(refused)?;
     match parse(http, stop, response)? {
         Playlist::MediaPlaylist(playlist) => {
             validate(&playlist)?;
@@ -184,7 +185,7 @@ fn next_segment(
         return Ok(None);
     };
     let url = resource(&stream.url, &segment.uri)?;
-    let response = media_get(http, stop, url, None)?;
+    let response = media_get(http, stop, url, None).map_err(refused)?;
     let data = http.body(stop, response, SEGMENT_LIMIT, 10)?;
     let audio = adts(&data)?;
     stream.index += 1;

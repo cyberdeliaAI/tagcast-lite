@@ -1,6 +1,7 @@
 //! Songs, Favourites, Recently played and saved mixes.
 
 use super::*;
+use crate::gui::mixes;
 
 impl App {
     pub(in crate::gui) fn collection_page(
@@ -274,12 +275,38 @@ impl App {
             .account
             .mix_rows
             .get_or_insert_with(|| Arc::new(mix.matching_tracks(catalog)));
+        let edit = &mut self.account.mix_edit;
         page_header(ui, name, &count(rows.len(), "song", "songs"), |ui| {
+            let muted = theme::colors(ui.ctx()).muted;
+            let more = theme::icon_button(ui, Icon::More, theme::PILL_HEIGHT, muted, "More");
+            egui::Popup::menu(&more).show(|ui| {
+                if ui.button("Rename…").clicked() {
+                    *edit = Some(mixes::Edit::rename(name));
+                }
+                if ui.button("Delete…").clicked() {
+                    *edit = Some(mixes::Edit::delete(name));
+                }
+            });
             if !rows.is_empty() {
                 play_buttons_reversed(ui, rows, actions);
             }
         });
         ui.weak(mix.rules());
+        if let Some(open) = edit.as_mut().filter(|edit| edit.is_for(name)) {
+            ui.add_space(8.0);
+            let change = open.show(ui, &self.listening.mixes);
+            if change.is_some() {
+                *edit = None;
+            }
+            match change {
+                Some(mixes::Change::Rename(to)) => actions.push(Action::RenameMix {
+                    from: name.into(),
+                    to,
+                }),
+                Some(mixes::Change::Delete) => actions.push(Action::DeleteMix(name.into())),
+                Some(mixes::Change::Cancel) | None => {}
+            }
+        }
         ui.add_space(8.0);
         if rows.is_empty() {
             centered_message(ui, false, "No songs match this mix", "");

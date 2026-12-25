@@ -79,6 +79,108 @@ impl Mix {
     }
 }
 
+/// What is being changed about a saved mix, under its title.
+pub(super) enum Edit {
+    Rename {
+        mix: String,
+        name: String,
+        /// The field takes the keyboard when it appears.
+        focus: bool,
+    },
+    Delete {
+        mix: String,
+    },
+}
+
+pub(super) enum Change {
+    Rename(String),
+    Delete,
+    Cancel,
+}
+
+impl Edit {
+    pub fn rename(mix: &str) -> Self {
+        Self::Rename {
+            mix: mix.into(),
+            name: mix.into(),
+            focus: true,
+        }
+    }
+
+    pub fn delete(mix: &str) -> Self {
+        Self::Delete { mix: mix.into() }
+    }
+
+    pub fn is_for(&self, name: &str) -> bool {
+        let (Self::Rename { mix, .. } | Self::Delete { mix }) = self;
+        mix == name
+    }
+
+    pub fn show(&mut self, ui: &mut Ui, existing: &[Mix]) -> Option<Change> {
+        let mut change = None;
+        ui.horizontal_wrapped(|ui| match self {
+            Self::Rename { mix, name, focus } => {
+                let label = ui.label("Name");
+                let field = ui
+                    .add(
+                        egui::TextEdit::singleline(name)
+                            .char_limit(80)
+                            .desired_width(270.0),
+                    )
+                    .labelled_by(label.id);
+                if std::mem::take(focus) {
+                    field.request_focus();
+                }
+                let result = new_name(name, mix, existing);
+                let entered = field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                let save = ui.add_enabled(result.is_ok(), egui::Button::new("Rename"));
+                if (save.clicked() || entered)
+                    && let Ok(name) = &result
+                {
+                    change = Some(Change::Rename(name.clone()));
+                }
+                let left = field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Escape));
+                if ui.button("Cancel").clicked() || left {
+                    change = Some(Change::Cancel);
+                }
+                if let Err(message) = result {
+                    ui.weak(message);
+                }
+            }
+            Self::Delete { mix } => {
+                ui.label(format!("Delete “{mix}”? Its songs stay in your library."));
+                if ui.button("Delete mix").clicked() {
+                    change = Some(Change::Delete);
+                }
+                if ui.button("Cancel").clicked() {
+                    change = Some(Change::Cancel);
+                }
+            }
+        });
+        change
+    }
+}
+
+/// `text` as the new name of the mix called `current`, which may keep its name
+/// or change only its capitals.
+pub(super) fn new_name(
+    text: &str,
+    current: &str,
+    existing: &[Mix],
+) -> Result<String, &'static str> {
+    let name = text.trim();
+    if name.is_empty() {
+        return Err("Enter a name for the mix.");
+    }
+    let taken = existing
+        .iter()
+        .any(|mix| mix.name != current && fold(&mix.name) == fold(name));
+    if taken {
+        return Err("A mix with this name already exists.");
+    }
+    Ok(name.into())
+}
+
 #[derive(Default)]
 pub(super) struct Draft {
     name: String,
@@ -241,5 +343,26 @@ mod tests {
         library["library"]["tracks"]["5"] = json!({"title":"New track","album_id":10,"artist_id":1,"genre":"Jazz","file":"/128/a/5"});
         assert_eq!(tracks(&library), [1, 5]);
         assert!(draft.mix(&[mix]).is_err());
+    }
+
+    fn named(name: &str) -> Mix {
+        Mix {
+            name: name.into(),
+            genre: Some("Jazz".into()),
+            start: None,
+            end: None,
+            minimum_rating: 0,
+        }
+    }
+
+    #[test]
+    fn a_mix_takes_any_name_that_no_other_mix_has() {
+        let mixes = [named("80s jazz"), named("Évora")];
+        let rename = |text| new_name(text, "80s jazz", &mixes);
+        assert_eq!(rename("  Late night "), Ok("Late night".into()));
+        assert_eq!(rename("80S Jazz"), Ok("80S Jazz".into()));
+        assert_eq!(rename("80s jazz"), Ok("80s jazz".into()));
+        assert!(rename("evora").is_err());
+        assert!(rename("   ").is_err());
     }
 }
