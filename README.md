@@ -401,6 +401,9 @@ scripts/make-macos-app.sh
 open "target/release/Tagcast Lite.app"
 ```
 
+You can also double-click `Build Tagcast Lite.command` in Finder. It installs what is
+missing and shows the finished app.
+
 The script signs the app ad hoc. Set `CODESIGN_IDENTITY` to your Developer ID
 Application identity to sign it with that instead.
 
