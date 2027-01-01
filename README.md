@@ -400,6 +400,14 @@ play from there. Use **Expand lyrics** in the lyrics panel
 to give the lyrics the whole screen. **Esc** returns to Now playing at the
 current playback position.
 
+## Community
+
+[Discussions](https://github.com/cyberdeliaAI/tagcast-lite/discussions) · [Report a bug](https://github.com/cyberdeliaAI/tagcast-lite/issues) · [Sponsor](https://github.com/sponsors/cyberdeliaAI)
+
+[How do you listen?](https://github.com/cyberdeliaAI/tagcast-lite/discussions/39) Share your favourite way to queue music or ask about playback and lyrics. Keep account details and access tokens private.
+
+For bug reports, include your app version, operating system and steps to reproduce the problem.
+
 ## Build and check
 
 You need Rust 1.95 or newer (`rustup update`) and, on macOS, Apple's Command Line
